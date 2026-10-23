@@ -1,0 +1,4 @@
+# CONNECTOR_SHELL1 — keep the Unix wrapper LF; Windows wrapper CRLF.
+gradlew text eol=lf
+*.bat text eol=crlf
+*.kts text eol=lf

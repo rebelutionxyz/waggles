@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later
+     CONNECTOR_SHELL1 — Rebelution connector shell manifest. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Needed to discover a TWA-capable browser (CustomTabsClient.getPackageName)
+         on Android 11+ package-visibility. -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Connector">
+
+        <!-- Digital Asset Links (app side): this app claims the rebelution.app origin.
+             The matching web-side statement is published under ASSETLINKS1. -->
+        <meta-data
+            android:name="asset_statements"
+            android:resource="@string/asset_statements" />
+
+        <!-- Launcher: binds Custom Tabs, warms up, validates the relationship,
+             launches the Trusted Web Activity, and opens the PostMessage channel. -->
+        <activity
+            android:name=".ConnectorLauncherActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Connector.Splash">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Degraded fallback: a plain WebView of the same URL when no TWA-capable
+             browser is installed. No post-message, no origin delegation. -->
+        <activity
+            android:name=".WebFallbackActivity"
+            android:exported="false" />
+
+        <!-- Required for the page -> app direction of the post-message channel.
+             Must be exported so the browser process can bind it. -->
+        <service
+            android:name="androidx.browser.customtabs.PostMessageService"
+            android:exported="true" />
+    </application>
+</manifest>

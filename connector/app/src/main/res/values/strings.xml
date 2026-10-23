@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<resources>
+    <string name="app_name">Rebelution</string>
+
+    <!-- App-side Digital Asset Links statement: this app claims the rebelution.app
+         website. The matching web-side assetlinks.json is published under ASSETLINKS1. -->
+    <string name="asset_statements" translatable="false">
+        [{
+            \"relation\": [\"delegate_permission/common.handle_all_urls\"],
+            \"target\": {\"namespace\": \"web\", \"site\": \"https://rebelution.app\"}
+        }]
+    </string>
+</resources>

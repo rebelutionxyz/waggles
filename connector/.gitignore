@@ -1,0 +1,10 @@
+# CONNECTOR_SHELL1 — Android/Gradle build artifacts
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+.idea/
+captures/
+.cxx/
