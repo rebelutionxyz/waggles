@@ -55,6 +55,37 @@
   font-weight: var(--w-semibold);
 }
 
+/* WAGGLES_NAV1 — the Messages | Rooms | Roulette surface switcher. Square per
+   the UI law (no pill radius); accent fill marks the active surface. */
+.navLinks {
+  flex: 0 0 auto;
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4) var(--space-2);
+  border-bottom: var(--bw-hair) solid var(--border-hair);
+}
+.navLink {
+  flex: 1 1 0;
+  text-align: center;
+  padding: var(--space-1) var(--space-2);
+  border: var(--bw-hair) solid var(--border-hair);
+  border-radius: 0;
+  color: var(--text-muted);
+  font-size: var(--size-caption);
+  font-weight: var(--w-medium);
+  text-decoration: none;
+}
+.navLink:hover {
+  background: var(--paper-100);
+  color: var(--text-body);
+}
+.navLinkActive {
+  background: var(--astra-accent, var(--accent));
+  border-color: var(--astra-accent, var(--accent));
+  color: var(--text-on-accent);
+  font-weight: var(--w-semibold);
+}
+
 .searchBanner {
   flex: 0 0 auto;
   padding: var(--space-2) var(--space-4);

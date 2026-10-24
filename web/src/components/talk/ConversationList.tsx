@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useTalkData } from '@/lib/data/provider';
 import { conversationTitle, initialsOf, talkTimeLabel, type TalkConversation, type TalkFollow } from '@/lib/contract';
 import { NewMessage } from './NewMessage';
@@ -33,6 +34,22 @@ const TABS: { id: ListTab; label: string }[] = [
   { id: 'following', label: 'Following' },
 ];
 
+/**
+ * WAGGLES_NAV1 (WAGGLES_PARITY v1 gap 2 / TALK_NAV1) — the surface switcher that
+ * belongs at the top of the contacts column: Messages (this pane) + Rooms +
+ * Roulette. Rooms/Roulette live on the reserved Open/Random surface (/chat),
+ * which WAGGLES_ROOMS1 now backs with a real data layer (lib/rooms.ts); the ?mode
+ * is read by that surface to pick its own inner view. Messages is the DM/group
+ * list here. (Contacts in Talk is its cross-astra spine — N/A to the standalone
+ * Waggles backend per the audit — so the contacts "tab" is the Following picker
+ * already present below, not a new cross-astra surface.)
+ */
+const NAV_LINKS: { id: 'messages' | 'rooms' | 'roulette'; label: string; href: string }[] = [
+  { id: 'messages', label: 'Messages', href: '/' },
+  { id: 'rooms', label: 'Rooms', href: '/chat?mode=rooms' },
+  { id: 'roulette', label: 'Roulette', href: '/chat?mode=roulette' },
+];
+
 /** Left pane: filter tabs, the conversation list (or the Following
  *  people-picker), + a banner when a sidebar search is active. Domain
  *  content, inside the shared shell - the search CONTROL itself lives in the
@@ -49,6 +66,23 @@ export function ConversationList({
   const data = useTalkData();
   const [tab, setTab] = useState<ListTab>('all');
   const [follows, setFollows] = useState<TalkFollow[] | null>(null);
+
+  // WAGGLES_NAV1 — which surface is active (Messages here vs Rooms/Roulette on
+  // /chat). The ?mode is read client-side to avoid a useSearchParams Suspense
+  // boundary; initial SSR render highlights by pathname alone (Messages, or
+  // Rooms when already on /chat), then the effect refines Rooms vs Roulette.
+  const pathname = usePathname();
+  const onChat = !!pathname && pathname.startsWith('/chat');
+  const [chatMode, setChatMode] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setChatMode(new URLSearchParams(window.location.search).get('mode'));
+  }, [pathname]);
+  const activeNav: 'messages' | 'rooms' | 'roulette' = !onChat
+    ? 'messages'
+    : chatMode === 'roulette'
+      ? 'roulette'
+      : 'rooms';
 
   useEffect(() => {
     if (tab === 'following' && follows === null) {
@@ -71,6 +105,22 @@ export function ConversationList({
         <h1 className={styles.title}>Messages</h1>
         <NewMessage onStarted={onStarted} />
       </div>
+
+      {/* WAGGLES_NAV1 — surface switcher: Messages | Rooms | Roulette. */}
+      <nav className={styles.navLinks} aria-label="Surfaces">
+        {NAV_LINKS.map((n) => (
+          <Link
+            key={n.id}
+            href={n.href}
+            className={[styles.navLink, activeNav === n.id ? styles.navLinkActive : '']
+              .filter(Boolean)
+              .join(' ')}
+            aria-current={activeNav === n.id ? 'page' : undefined}
+          >
+            {n.label}
+          </Link>
+        ))}
+      </nav>
 
       <div className={styles.tabs}>
         {TABS.map((t) => (
