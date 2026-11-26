@@ -1,13 +1,13 @@
 /**
  * TALK_KEYROT1 - real-libsodium unit tests for the conversation-key epoch logic.
  *
- *   cd REBELUTION.talk && node --test src/lib/keyEpochCore.test.ts
+ *   cd waggles/web && npm test
  *
- * Headless Node (types stripped), no DB. Excluded from tsconfig by the test-file glob.
+ * Vitest (web). Headless Node, no DB. Excluded from tsconfig by the test-file glob.
  * The "wire" is simulated with the SAME primitives e2ee.ts uses: crypto_box_seal for the
  * per-device copy, XChaCha20-Poly1305 for the body.
  */
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import sodium from 'libsodium-wrappers-sumo';
 import {

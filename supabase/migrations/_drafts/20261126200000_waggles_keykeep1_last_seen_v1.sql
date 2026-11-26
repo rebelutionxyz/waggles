@@ -84,7 +84,7 @@ begin
    where k.device_id is not null
      and coalesce(k.last_seen_at, k.created_at) < now() - make_interval(days => v_days)
      and (select count(*) from public.bee_keys x where x.bee_id = k.bee_id) > 1
-     and not exists (
+     and exists (
        select 1 from public.bee_keys y
         where y.bee_id = k.bee_id
           and coalesce(y.last_seen_at, y.created_at) > coalesce(k.last_seen_at, k.created_at));

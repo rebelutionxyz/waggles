@@ -1,5 +1,6 @@
 import type _sodium from 'libsodium-wrappers-sumo';
 import { getBrowserClient } from './supabase/client';
+import { inflightMemo } from './inflightMemo';
 import {
   decryptAnyEpoch,
   newestKey,
@@ -109,26 +110,20 @@ async function idbPut(key: string, val: Uint8Array): Promise<void> {
 // TALK_KEYKEEP1 item 2 (ported): memoise the in-flight promise, not just the
 // resolved value. Concurrent callers used to all see "no device_id", each mint
 // one, and each write — phantom device rows.
-let deviceIdPromise: Promise<string> | null = null;
+const deviceIdMemo = inflightMemo<'device', string>(async () => {
+  const sodium = await S();
+  const existing = await idbGet('device_id');
+  if (existing) return sodium.to_string(existing);
+  const did = sodium.to_base64(
+    sodium.randombytes_buf(16),
+    sodium.base64_variants.URLSAFE_NO_PADDING,
+  );
+  await idbPut('device_id', sodium.from_string(did));
+  return did;
+});
+/** Memoised per browser; a failed read/write is evicted and retried (see inflightMemo). */
 export function getDeviceId(): Promise<string> {
-  if (!deviceIdPromise) {
-    deviceIdPromise = (async () => {
-      const sodium = await S();
-      const existing = await idbGet('device_id');
-      if (existing) return sodium.to_string(existing);
-      const did = sodium.to_base64(
-        sodium.randombytes_buf(16),
-        sodium.base64_variants.URLSAFE_NO_PADDING,
-      );
-      await idbPut('device_id', sodium.from_string(did));
-      return did;
-    })();
-    // A failed read/write must not poison the memo forever.
-    deviceIdPromise.catch(() => {
-      deviceIdPromise = null;
-    });
-  }
-  return deviceIdPromise;
+  return deviceIdMemo.get('device');
 }
 
 // ── identity ──────────────────────────────────────────────────────────────
@@ -139,18 +134,11 @@ export interface Identity {
 }
 // TALK_KEYKEEP1 item 2 (identity side, ported): memoise the in-flight promise so
 // two concurrent callers cannot each mint a keypair before the cache is set.
-const identityPromise = new Map<string, Promise<Identity>>();
+const identityMemo = inflightMemo<string, Identity>((beeId) => loadOrMintIdentity(beeId));
 
 /** Load this Bee's identity on THIS device, generating + registering one on first use. */
 export function ensureIdentity(beeId: string): Promise<Identity> {
-  let p = identityPromise.get(beeId);
-  if (!p) {
-    p = loadOrMintIdentity(beeId);
-    identityPromise.set(beeId, p);
-    // A failed attempt must be retryable, not cached forever.
-    p.catch(() => identityPromise.delete(beeId));
-  }
-  return p;
+  return identityMemo.get(beeId);
 }
 
 /** Event fired when this browser has lost its local key but the Bee already has device keys. */
@@ -267,10 +255,20 @@ interface DeviceKey {
 /** Every published device key for the given Bees (one Bee → potentially many devices). */
 async function fetchMemberDeviceKeys(beeIds: string[]): Promise<DeviceKey[]> {
   const sodium = await S();
-  const { data, error } = await db()
+  // Skip superseded device rows (set by the dedupe migration). Tolerate the column not
+  // existing yet (pre-migration): retry without the filter on that error only.
+  const ids = uniq(beeIds);
+  let { data, error } = await db()
     .from('bee_keys')
     .select('bee_id, device_id, public_key')
-    .in('bee_id', uniq(beeIds));
+    .in('bee_id', ids)
+    .is('superseded_at', null);
+  if (error && /superseded_at/i.test(error.message ?? '')) {
+    ({ data, error } = await db()
+      .from('bee_keys')
+      .select('bee_id, device_id, public_key')
+      .in('bee_id', ids));
+  }
   if (error) throw error;
   return (data ?? []).map((r) => ({
     beeId: r.bee_id as string,
@@ -678,7 +676,7 @@ export async function importRecoveryCode(beeId: string, code: string): Promise<v
   const pk = sodium.crypto_scalarmult_base(sk); // X25519 public from secret
   await idbPut(`sk:${beeId}`, sk);
   await idbPut(`pk:${beeId}`, pk);
-  identityPromise.delete(beeId);
+  identityMemo.forget(beeId);
   ckCache.clear();
   await ensurePublished({ beeId, publicKey: pk, privateKey: sk });
 }
