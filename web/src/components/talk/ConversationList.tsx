@@ -1,97 +1,42 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { usePathname } from 'next/navigation';
 import { useTalkData } from '@/lib/data/provider';
 import { conversationTitle, initialsOf, talkTimeLabel, type TalkConversation, type TalkFollow } from '@/lib/contract';
-import { NewMessage } from './NewMessage';
+import type { MessageFilter } from '@/lib/routes';
 import styles from './ConversationList.module.css';
-
-export type ListTab = 'all' | 'dm' | 'group' | 'following';
 
 interface ConversationListProps {
   conversations: TalkConversation[];
   myBeeId: string | null;
-  selectedId: string | null;
   onSelect: (id: string) => void;
-  /** TALK_STARTDM1 - a conversation was just started (new or pre-existing); the
-      parent refreshes the list and selects it. */
+  /** TALK_STARTDM1 - a Following pick started (or re-used) a conversation; the parent opens it. */
   onStarted: (conversationId: string) => void;
-  /**
-   * MENU_TALK1 - the search term currently applied, if any. `conversations`
-   * already reflects it (TalkHome passed it to `listConversations`, the same
-   * seam both mock and live filter on) - this pane no longer filters on its
-   * own. Undefined/empty means no search is active.
-   */
-  activeSearch?: string;
+  /** The Messages filter, from the URL (`?f=`). */
+  filter: MessageFilter;
+  onFilter: (f: MessageFilter) => void;
 }
 
-const TABS: { id: ListTab; label: string }[] = [
+const FILTERS: { id: MessageFilter; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'dm', label: 'DMs' },
   { id: 'group', label: 'Groups' },
   { id: 'following', label: 'Following' },
 ];
 
-/**
- * WAGGLES_NAV1 (WAGGLES_PARITY v1 gap 2 / TALK_NAV1) — the surface switcher that
- * belongs at the top of the contacts column: Messages (this pane) + Rooms +
- * Roulette. Rooms/Roulette live on the reserved Open/Random surface (/chat),
- * which WAGGLES_ROOMS1 now backs with a real data layer (lib/rooms.ts); the ?mode
- * is read by that surface to pick its own inner view. Messages is the DM/group
- * list here. (Contacts in Talk is its cross-astra spine — N/A to the standalone
- * Waggles backend per the audit — so the contacts "tab" is the Following picker
- * already present below, not a new cross-astra surface.)
- */
-const NAV_LINKS: { id: 'messages' | 'rooms' | 'roulette'; label: string; href: string }[] = [
-  { id: 'messages', label: 'Messages', href: '/' },
-  { id: 'rooms', label: 'Rooms', href: '/chat?mode=rooms' },
-  { id: 'roulette', label: 'Roulette', href: '/chat?mode=roulette' },
-];
-
-/** Left pane: filter tabs, the conversation list (or the Following
- *  people-picker), + a banner when a sidebar search is active. Domain
- *  content, inside the shared shell - the search CONTROL itself lives in the
- *  sidebar (MENU_NAMES v0.4 s1, SHELL_SEARCH1's shared SidebarSearch); this
- *  pane only renders what it was handed. */
-export function ConversationList({
-  conversations,
-  myBeeId,
-  selectedId,
-  onSelect,
-  onStarted,
-  activeSearch,
-}: ConversationListProps) {
+/** The Messages tab body: the filter row, then the conversation rows (or the Following people-picker). */
+export function ConversationList({ conversations, myBeeId, onSelect, onStarted, filter, onFilter }: ConversationListProps) {
   const data = useTalkData();
-  const [tab, setTab] = useState<ListTab>('all');
   const [follows, setFollows] = useState<TalkFollow[] | null>(null);
 
-  // WAGGLES_NAV1 — which surface is active (Messages here vs Rooms/Roulette on
-  // /chat). The ?mode is read client-side to avoid a useSearchParams Suspense
-  // boundary; initial SSR render highlights by pathname alone (Messages, or
-  // Rooms when already on /chat), then the effect refines Rooms vs Roulette.
-  const pathname = usePathname();
-  const onChat = !!pathname && pathname.startsWith('/chat');
-  const [chatMode, setChatMode] = useState<string | null>(null);
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    setChatMode(new URLSearchParams(window.location.search).get('mode'));
-  }, [pathname]);
-  const activeNav: 'messages' | 'rooms' | 'roulette' = !onChat
-    ? 'messages'
-    : chatMode === 'roulette'
-      ? 'roulette'
-      : 'rooms';
-
-  useEffect(() => {
-    if (tab === 'following' && follows === null) {
+    if (filter === 'following' && follows === null) {
       void data.listFollows().then(setFollows);
     }
-  }, [tab, follows, data]);
+  }, [filter, follows, data]);
 
   const shown = conversations.filter(
-    (c) => tab === 'all' || (tab === 'dm' && c.kind === 'direct') || (tab === 'group' && c.kind === 'group'),
+    (c) => filter === 'all' || (filter === 'dm' && c.kind === 'direct') || (filter === 'group' && c.kind === 'group'),
   );
 
   const pickFollow = async (beeId: string) => {
@@ -101,50 +46,22 @@ export function ConversationList({
 
   return (
     <div className={styles.pane}>
-      <div className={styles.head}>
-        <h1 className={styles.title}>Messages</h1>
-        <NewMessage onStarted={onStarted} />
-      </div>
-
-      {/* WAGGLES_NAV1 — surface switcher: Messages | Rooms | Roulette. */}
-      <nav className={styles.navLinks} aria-label="Surfaces">
-        {NAV_LINKS.map((n) => (
-          <Link
-            key={n.id}
-            href={n.href}
-            className={[styles.navLink, activeNav === n.id ? styles.navLinkActive : '']
-              .filter(Boolean)
-              .join(' ')}
-            aria-current={activeNav === n.id ? 'page' : undefined}
-          >
-            {n.label}
-          </Link>
-        ))}
-      </nav>
-
-      <div className={styles.tabs}>
-        {TABS.map((t) => (
+      <div className={styles.tabs} role="tablist" aria-label="Filter conversations">
+        {FILTERS.map((t) => (
           <button
             key={t.id}
             type="button"
-            className={[styles.tab, tab === t.id ? styles.tabActive : ''].filter(Boolean).join(' ')}
-            onClick={() => setTab(t.id)}
+            role="tab"
+            aria-selected={filter === t.id}
+            className={[styles.tab, filter === t.id ? styles.tabActive : ''].filter(Boolean).join(' ')}
+            onClick={() => onFilter(t.id)}
           >
             {t.label}
           </button>
         ))}
       </div>
 
-      {activeSearch && tab !== 'following' && (
-        <div className={styles.searchBanner}>
-          Results for &quot;{activeSearch}&quot; ·{' '}
-          <Link href="/" className={styles.clearLink}>
-            Clear
-          </Link>
-        </div>
-      )}
-
-      {tab === 'following' ? (
+      {filter === 'following' ? (
         <div className={styles.list}>
           {follows === null ? (
             <div className={styles.empty}>Loading...</div>
@@ -169,46 +86,61 @@ export function ConversationList({
           )}
         </div>
       ) : (
-        <div className={styles.list}>
-          {shown.length === 0 ? (
-            <div className={styles.empty}>
-              {activeSearch
-                ? `No match for "${activeSearch}".`
-                : tab === 'dm'
-                  ? 'No direct messages yet.'
-                  : tab === 'group'
-                    ? 'No groups yet.'
-                    : 'No conversations yet.'}
-            </div>
-          ) : (
-            shown.map((c) => {
-              const title = conversationTitle(c, myBeeId);
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={[styles.row, c.id === selectedId ? styles.rowActive : ''].filter(Boolean).join(' ')}
-                  onClick={() => onSelect(c.id)}
-                >
-                  <span className={styles.avatar} aria-hidden>
-                    {initialsOf(title.replace(/^@/, ''))}
-                  </span>
-                  <span className={styles.body}>
-                    <span className={styles.top}>
-                      <span className={styles.name}>{title}</span>
-                      <span className={styles.time}>{talkTimeLabel(c.lastMessageAt)}</span>
-                    </span>
-                    <span className={[styles.preview, c.lastMessagePreview ? '' : styles.previewEmpty].filter(Boolean).join(' ')}>
-                      {c.muted ? '🔕 ' : ''}
-                      {c.lastMessagePreview || 'Encrypted message'}
-                    </span>
-                  </span>
-                  {c.unread && <span className={styles.unreadDot} aria-label="Unread" />}
-                </button>
-              );
-            })
-          )}
-        </div>
+        <ConversationRows
+          conversations={shown}
+          myBeeId={myBeeId}
+          onSelect={onSelect}
+          emptyText={
+            filter === 'dm'
+              ? 'No direct messages yet. Tap + to start one.'
+              : filter === 'group'
+                ? 'No groups yet. Tap + to start one.'
+                : 'No conversations yet. Tap + to start one.'
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+/** Conversation rows (also the Search tab's conversation results). */
+export function ConversationRows({
+  conversations,
+  myBeeId,
+  onSelect,
+  emptyText,
+}: {
+  conversations: TalkConversation[];
+  myBeeId: string | null;
+  onSelect: (id: string) => void;
+  emptyText: string;
+}) {
+  return (
+    <div className={styles.list}>
+      {conversations.length === 0 ? (
+        <div className={styles.empty}>{emptyText}</div>
+      ) : (
+        conversations.map((c) => {
+          const title = conversationTitle(c, myBeeId);
+          return (
+            <button key={c.id} type="button" className={styles.row} onClick={() => onSelect(c.id)}>
+              <span className={styles.avatar} aria-hidden>
+                {initialsOf(title.replace(/^@/, ''))}
+              </span>
+              <span className={styles.body}>
+                <span className={styles.top}>
+                  <span className={styles.name}>{title}</span>
+                  <span className={styles.time}>{talkTimeLabel(c.lastMessageAt)}</span>
+                </span>
+                <span className={[styles.preview, c.lastMessagePreview ? '' : styles.previewEmpty].filter(Boolean).join(' ')}>
+                  {c.muted ? '🔕 ' : ''}
+                  {c.lastMessagePreview || 'Encrypted message'}
+                </span>
+              </span>
+              {c.unread && <span className={styles.unreadDot} aria-label="Unread" />}
+            </button>
+          );
+        })
       )}
     </div>
   );

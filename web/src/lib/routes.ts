@@ -20,6 +20,36 @@ function withSearch(path: string, search?: string): string {
   return search ? `${path}?q=${encodeURIComponent(search)}` : path;
 }
 
+/* WAGGLES TOOLBAR (ported from TALK_TOOLBAR1) - the toolbar tab lives in the URL (`/?view=<tab>`), so
+   Back and refresh keep it. `messages` is the bare default and never written. Rooms and Roulette are
+   NOT tabs here: they are the reserved Open / Random surface (`/chat?mode=...`), so their cells link
+   out to it rather than rendering a view in this page. There is no Contacts cell (N/A to Waggles). */
+export type TalkTab = 'search' | 'messages' | 'calls' | 'new';
+export type MessageFilter = 'all' | 'dm' | 'group' | 'following';
+
+const TABS: readonly TalkTab[] = ['search', 'messages', 'calls', 'new'];
+const FILTERS: readonly MessageFilter[] = ['all', 'dm', 'group', 'following'];
+
+/** The tab named by `?view=`; a legacy `/?q=` link (no view) lands on Search. */
+export function parseTab(view: string | null | undefined, q?: string | null): TalkTab {
+  if (view && (TABS as readonly string[]).includes(view)) return view as TalkTab;
+  return q ? 'search' : 'messages';
+}
+
+export function parseFilter(f: string | null | undefined): MessageFilter {
+  return (FILTERS as readonly string[]).includes(f ?? '') ? (f as MessageFilter) : 'all';
+}
+
+/** A browser-absolute URL for a toolbar tab (+ the Messages filter / Search term), base path included. */
+export function tabPath(tab: TalkTab, opts: { filter?: MessageFilter; q?: string } = {}): string {
+  const p = new URLSearchParams();
+  if (tab !== 'messages') p.set('view', tab);
+  if (tab === 'messages' && opts.filter && opts.filter !== 'all') p.set('f', opts.filter);
+  if (tab === 'search' && opts.q) p.set('q', opts.q);
+  const s = p.toString();
+  return `${BASE_PATH || '/'}${s ? `?${s}` : ''}`;
+}
+
 /** A browser-absolute URL for a conversation, base path included. */
 export function conversationPath(conversationId: string, search?: string): string {
   return withSearch(`${BASE_PATH}/c/${encodeURIComponent(conversationId)}`, search);

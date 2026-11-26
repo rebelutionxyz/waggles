@@ -1,0 +1,144 @@
+/* WAGGLES TOOLBAR (ported from TALK_TOOLBAR1) - Calls tab. UI law: square, hairline rules, no white boxes, astra accent on text only. */
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.dial {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: var(--bw-hair, 1px) solid var(--border-hair);
+  border-radius: 0;
+  color: var(--text-body);
+  font: inherit;
+  font-size: 16px; /* stops iOS zoom-on-focus */
+}
+.input:focus-visible {
+  outline: none;
+  border-color: var(--astra-accent, var(--accent));
+}
+.callBtn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: var(--bw-hair, 1px) solid var(--border-hair);
+  border-radius: 0;
+  color: var(--astra-accent, var(--accent));
+  font: inherit;
+  font-size: var(--size-body-s);
+  font-weight: var(--w-semibold);
+  cursor: pointer;
+}
+.callBtn:disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+/* Phone portrait: icons only, so input + two buttons fit 320px. */
+@media (max-width: 480px) {
+  .callBtn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .callBtn {
+    width: 44px;
+    padding: 0;
+  }
+}
+
+.note {
+  margin: 0;
+  font-size: var(--size-caption);
+  color: var(--text-muted);
+}
+.error {
+  margin: 0;
+  font-size: var(--size-caption);
+  color: var(--danger);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-2);
+  border-bottom: var(--bw-hair, 1px) solid var(--border-hair);
+  min-width: 0;
+}
+.dirIcon {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+.body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.name {
+  display: block;
+  font-weight: var(--w-semibold);
+  font-size: var(--size-body-s);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta {
+  display: block;
+  font-size: var(--size-caption);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.actions {
+  display: flex;
+  flex: 0 0 auto;
+}
+.iconBtn {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--astra-accent, var(--accent));
+  cursor: pointer;
+}
+.iconBtn:disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+.iconBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--astra-accent, var(--accent)) 12%, transparent);
+}
+
+.empty {
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--size-body-s);
+}

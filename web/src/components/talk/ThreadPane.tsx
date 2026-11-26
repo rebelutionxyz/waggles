@@ -15,9 +15,8 @@ interface ThreadPaneProps {
       conversation, not the message list - ask the parent (which owns the
       conversation list) to re-fetch it. */
   onConversationChanged: () => void;
-  /** TALK_MOBILE1: below the phone breakpoint ConversationList and ThreadPane
-      are shown one at a time (TalkHome's data-view toggle) - this is the only
-      way back to the list, so it renders (CSS-hidden on desktop) in every
+  /** WAGGLES TOOLBAR: an open conversation is full width (TalkHome shows no list beside it) - this is the
+      only way back to the Messages tab, so it renders in every
       branch below rather than living inside ThreadHeader, which several of
       those branches don't reach. */
   onBack: () => void;
@@ -39,7 +38,7 @@ export function ThreadPane({ conversation, myBeeId, onConversationChanged, onBac
 
   const backBtn = (
     <button type="button" className={styles.backBtn} onClick={onBack} aria-label="Back to conversations">
-      ← Back
+      ← Conversations
     </button>
   );
 

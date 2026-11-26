@@ -1,33 +1,61 @@
+/* WAGGLES TOOLBAR (ported from TALK_TOOLBAR1): single full-width column - toolbar on top, the active tab's
+   content below. The two-pane split and the phone per-pane toggle are gone.
+
+   The content scrolls inside the shell's column (TalkShell gives waggle-content its scroll). There is no
+   A.i.R sink box or right astra dock on Waggles, so no extra clearance is reserved. */
 .wrap {
   display: flex;
-  height: 100%;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  padding-bottom: calc(var(--space-6, 24px) + env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 768px) {
+  .wrap {
+    padding: 0 var(--space-4);
+    padding-bottom: calc(var(--space-6, 24px) + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
 }
 
-/* TALK_MOBILE1: pass-through wrappers so ConversationList's/ThreadPane's own
-   `.pane` elements keep driving the desktop flex layout directly (a fixed-
-   width sidebar + a flexible thread column) - only the phone breakpoint
-   below turns them into an either/or toggle. */
-.listSlot,
-.threadSlot {
-  display: contents;
+/* The open conversation: full width, full height. ThreadPane's own pane is `flex: 1 1 auto; height: 100%`. */
+.threadWrap {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  /* Keep the docked composer above the bottom safe-area (home indicator). */
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Below this, the two-pane split never fit a phone at all: ConversationList's
-   own `width: clamp(260px, 28vw, 340px)` floors at 260px regardless of
-   viewport, so ThreadPane was squeezed into whatever was left (as little as
-   ~60px at 320px wide) - message text wrapped one character per line and the
-   composer's controls fell off the right edge entirely. Below the breakpoint,
-   show one pane at a time, full width; ConversationList's own CSS is what
-   expands it to 100% (see ConversationList.module.css) - ThreadPane already
-   fills the remaining flex space with nothing to compete with it. */
-@media (max-width: 720px) {
-  .wrap[data-view='list'] .threadSlot {
-    display: none;
-  }
-  .wrap[data-view='thread'] .listSlot {
-    display: none;
-  }
+.sectionTitle {
+  padding: var(--space-3) var(--space-2) var(--space-1);
+  font-size: var(--size-caption);
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.newWrap {
+  max-width: 480px;
+}
+
+.empty {
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--size-body-s);
 }
 
 .loading {

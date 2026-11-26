@@ -23,9 +23,9 @@ interface ConversationProps {
  * finding of COMMS_RETIRE1 and the one gap blocking the /comms retirement.
  *
  * This route is deliberately the SAME <TalkHome> the astra home renders, not
- * a second thread view: the two-pane list+thread layout, the live conversation
- * list, and the signed-out <Door> gate are all one component, so a deep link
- * inherits every one of them rather than re-implementing (and re-gating) any.
+ * a second thread view: the toolbar, the live conversation list, and the
+ * signed-out <Door> gate are all one component, so a deep link inherits every
+ * one of them rather than re-implementing (and re-gating) any.
  * Signed-out, <TalkHome> renders the Door AT THIS URL; signing in flips
  * `useSession()` reactively and the same render lands on the thread.
  *

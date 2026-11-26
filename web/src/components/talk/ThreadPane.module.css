@@ -7,30 +7,24 @@
   min-height: 0;
 }
 
-/* TALK_MOBILE1: the only way back to ConversationList once the phone
-   breakpoint hides it (TalkHome.module.css) - desktop never needs it since
-   both panes are visible there already. */
+/* WAGGLES TOOLBAR: an open conversation is full width at every size (no list column beside it), so this is
+   the only way back to the Messages tab - always shown. */
 .backBtn {
-  display: none;
-}
-@media (max-width: 720px) {
-  .backBtn {
-    display: flex;
-    align-items: center;
-    flex: 0 0 auto;
-    align-self: flex-start;
-    min-height: 44px;
-    margin: var(--space-2) clamp(16px, 3vw, 32px) 0;
-    padding: 0 var(--space-3);
-    border: var(--bw-hair) solid var(--border-rule);
-    border-radius: var(--radius-md);
-    background: var(--surface-card);
-    color: var(--text-body);
-    font: inherit;
-    font-size: var(--size-body-s);
-    font-weight: var(--w-semibold);
-    cursor: pointer;
-  }
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  min-height: 44px;
+  margin: var(--space-2) clamp(16px, 3vw, 32px) 0;
+  padding: 0 var(--space-3);
+  border: var(--bw-hair) solid var(--border-rule);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  color: var(--text-body);
+  font: inherit;
+  font-size: var(--size-body-s);
+  font-weight: var(--w-semibold);
+  cursor: pointer;
 }
 
 .head {
