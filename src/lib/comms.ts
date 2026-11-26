@@ -2,15 +2,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getSupabase } from './supabase';
 import {
   computeSafetyNumber,
-  decryptBody,
+  decryptBodyAnyEpoch,
   encryptBody,
   ensureIdentity,
   establishConversationKey,
   getConversationKey,
+  getConversationKeyring,
+  getHeldHighestEpoch,
   isEncryptedBody,
   rekeyConversation,
   resealConversationKey,
+  rotateConversationKey,
 } from './e2ee';
+import { newestKey, shouldRotate } from './keyEpochCore';
 import { notifyNewMessage } from './push';
 
 /**
@@ -97,6 +101,91 @@ export async function initComms(beeId: string): Promise<void> {
 
 export function forgetCurrentBee(): void {
   currentBeeId = null;
+}
+
+// ── WAGGLES_KEYROT1 (parity for TALK_KEYROT1): key rotation on removal / leave ──
+// Owner ruling OWNER_RULING_TALK_V1_20261126 2a. A removed member must not read
+// anything sent after the removal, so a remaining member's client rotates the
+// conversation key. Two triggers: (1) the remover rotates right after removing;
+// (2) the server flags `comms_conversations.key_rotation_needed` on removal AND
+// leave, and the NEXT SENDER rotates before sending. The remover also remembers an
+// unfinished rotation on-device (AsyncStorage) so it still rotates on its next send
+// if it went offline mid-way.
+const ROT_PENDING_KEY = 'hc_waggles_rotation_pending';
+async function readRotationPending(): Promise<string[]> {
+  try {
+    return JSON.parse((await AsyncStorage.getItem(ROT_PENDING_KEY)) ?? '[]') as string[];
+  } catch {
+    return [];
+  }
+}
+async function writeRotationPending(ids: string[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(ROT_PENDING_KEY, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    /* storage unavailable - the server flag still covers this */
+  }
+}
+
+/** Server-side "rotation owed" flag. Column absent (draft not applied) reads as false. */
+async function serverRotationFlag(conversationId: string): Promise<boolean> {
+  const { data, error } = await req()
+    .from('comms_conversations')
+    .select('key_rotation_needed')
+    .eq('id', conversationId)
+    .maybeSingle();
+  if (error) return false;
+  return !!(data as { key_rotation_needed?: boolean } | null)?.key_rotation_needed;
+}
+
+/** Rotate to the CURRENT participants (call only AFTER the removal/leave has landed). */
+async function rotateToCurrentMembers(bee: string, conversationId: string): Promise<boolean> {
+  try {
+    const { data, error } = await req()
+      .from('comms_participants')
+      .select('bee_id')
+      .eq('conversation_id', conversationId);
+    if (error) return false;
+    const members = ((data ?? []) as Row[]).map((r) => r.bee_id as string);
+    if (!members.includes(bee)) return false;
+    await rotateConversationKey(bee, conversationId, members);
+    await writeRotationPending((await readRotationPending()).filter((id) => id !== conversationId));
+    // the server flag is cleared inside comms_rotate_conversation_key (draft); on the
+    // plain-put fallback it stays set and the next send rotates once more (harmless).
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The key a SENDER must encrypt under: the newest epoch this device holds, after
+ * (a) picking up a rotation another member already did, and (b) performing a
+ * rotation that a removal/leave left owed. Null = no key on this device yet (never
+ * rotates keyless - that would orphan history).
+ */
+export async function getSendKey(conversationId: string): Promise<Uint8Array | null> {
+  const bee = await myBee();
+  let ring = await getConversationKeyring(bee, conversationId).catch(() => null);
+  if (!ring || !ring.size) return null;
+  try {
+    const held = await getHeldHighestEpoch(bee, conversationId);
+    if (held > (newestKey(ring)?.epoch ?? 0)) {
+      ring = await getConversationKeyring(bee, conversationId, { fresh: true });
+    }
+    const owed = shouldRotate({
+      serverFlag: await serverRotationFlag(conversationId),
+      localPending: (await readRotationPending()).includes(conversationId),
+      holdsKey: ring.size > 0,
+    });
+    if (owed && (await rotateToCurrentMembers(bee, conversationId))) {
+      ring = await getConversationKeyring(bee, conversationId);
+    }
+  } catch {
+    /* best-effort: send under the newest key we hold rather than block the message;
+       the flag stays set so the next send retries. */
+  }
+  return newestKey(ring)?.ck ?? null;
 }
 
 export async function syncConversationKey(conversation: Conversation): Promise<void> {
@@ -218,7 +307,8 @@ function msgCols(): string {
 
 async function rowsToMessages(conversationId: string, rows: Row[]): Promise<CommsMessage[]> {
   const bee = await myBee().catch(() => null);
-  const ck = bee ? await getConversationKey(bee, conversationId).catch(() => null) : null;
+  // KEYROT1: every epoch this device holds, fresh (a rotation may have landed).
+  const ring = bee ? await getConversationKeyring(bee, conversationId, { fresh: true }).catch(() => null) : null;
 
   const out: CommsMessage[] = [];
   const nowMs = Date.now();
@@ -229,9 +319,9 @@ async function rowsToMessages(conversationId: string, rows: Row[]): Promise<Comm
     let body: string = m.body ?? '';
     let undecryptable = false;
     if (m.is_encrypted && isEncryptedBody(m.body)) {
-      if (ck) {
+      if (ring && ring.size) {
         try {
-          body = await decryptBody(ck, m.body);
+          body = await decryptBodyAnyEpoch(ring, m.body);
         } catch {
           body = '';
           undecryptable = true;
@@ -303,8 +393,7 @@ async function sendEncrypted(
   contentType: string,
   replyTo?: string | null,
 ): Promise<string> {
-  const bee = await myBee();
-  const ck = await getConversationKey(bee, conversationId);
+  const ck = await getSendKey(conversationId);
   if (!ck) throw new Error('Encryption is still setting up for this conversation — try again in a moment.');
   const enc = await encryptBody(ck, plaintext);
   const { data, error } = await req().rpc('comms_send', {
@@ -332,8 +421,7 @@ export async function sendMessage(
 }
 
 export async function editMessage(messageId: string, conversationId: string, newText: string): Promise<void> {
-  const bee = await myBee();
-  const ck = await getConversationKey(bee, conversationId);
+  const ck = await getSendKey(conversationId);
   if (!ck) throw new Error('Encryption is still setting up for this conversation — try again in a moment.');
   const enc = await encryptBody(ck, newText);
   const { error } = await req().rpc('comms_edit_message', { p_message_id: messageId, p_body: enc });
@@ -444,6 +532,14 @@ export async function removeGroupMember(conversationId: string, beeId: string): 
     p_bee_id: beeId,
   });
   if (error) throw error;
+  // KEYROT1: the removed Bee still holds the old content key, so cut them off from
+  // everything sent from here on. Mark the rotation owed FIRST so a crash or going
+  // offline mid-way leaves it pending (the next send finishes it), then rotate.
+  const bee = await myBee().catch(() => null);
+  if (bee) {
+    await writeRotationPending([...(await readRotationPending()), conversationId]);
+    await rotateToCurrentMembers(bee, conversationId);
+  }
 }
 
 export async function setGroupAddPolicy(conversationId: string, allowed: boolean): Promise<void> {

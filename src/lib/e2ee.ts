@@ -2,6 +2,14 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { S } from './sodium';
 import { getSupabase } from './supabase';
+import {
+  decryptAnyEpoch,
+  newestKey,
+  nextAttemptEpoch,
+  nextEpoch,
+  rotationTargets,
+  type Keyring,
+} from './keyEpochCore';
 
 /**
  * COMMS end-to-end encryption — NATIVE port of TheMANUAL.tech/src/lib/e2ee.ts.
@@ -299,6 +307,151 @@ export async function rekeyConversation(
   ckCache.delete(conversationId);
   await sealToMembers(beeId, conversationId, memberBeeIds, ck, nextEpoch);
   return ck;
+}
+
+// ── TALK_KEYROT1: epoch rotation on member removal / leave ──────────────────
+// Owner ruling OWNER_RULING_TALK_V1_20261126 2a. Pure epoch logic lives in
+// keyEpochCore.ts; this is the DB + libsodium side. Old epochs are KEPT.
+const ckRingCache = new Map<string, Keyring>();
+
+/** Drop every cached key for a conversation so the next read re-fetches (post-rotation). */
+export function invalidateConversationKeys(conversationId: string): void {
+  ckCache.delete(conversationId);
+  ckEpochCache.delete(conversationId);
+  ckRingCache.delete(conversationId);
+}
+
+/** Highest epoch of MY sealed rows (RLS scopes to mine); 0 when none. One cheap query. */
+export async function getHeldHighestEpoch(beeId: string, conversationId: string): Promise<number> {
+  const { data } = await db()
+    .from('comms_conversation_keys')
+    .select('epoch')
+    .eq('bee_id', beeId)
+    .eq('conversation_id', conversationId)
+    .order('epoch', { ascending: false })
+    .limit(1);
+  return (data?.[0]?.epoch as number) ?? 0;
+}
+
+/**
+ * Every epoch's content key this device can open (epoch -> CK). Cached; pass
+ * `fresh` to re-read after a rotation. Never throws on an unopenable row.
+ */
+export async function getConversationKeyring(
+  beeId: string,
+  conversationId: string,
+  opts: { fresh?: boolean } = {},
+): Promise<Keyring> {
+  if (!opts.fresh) {
+    const cached = ckRingCache.get(conversationId);
+    if (cached && cached.size) return cached;
+  }
+  const sodium = await S();
+  const id = await ensureIdentity(beeId);
+  const { data, error } = await db()
+    .from('comms_conversation_keys')
+    .select('wrapped_key, epoch')
+    .eq('bee_id', beeId)
+    .eq('conversation_id', conversationId)
+    .order('epoch', { ascending: false });
+  if (error) throw error;
+  const ring: Keyring = new Map();
+  for (const row of data ?? []) {
+    const epoch = (row.epoch as number) ?? 1;
+    if (ring.has(epoch)) continue;
+    try {
+      const sealed = sodium.from_base64(row.wrapped_key as string, sodium.base64_variants.ORIGINAL);
+      const ck = sodium.crypto_box_seal_open(sealed, id.publicKey, id.privateKey);
+      if (ck) ring.set(epoch, ck);
+    } catch {
+      /* sealed to a different device key - try the next row */
+    }
+  }
+  ckRingCache.set(conversationId, ring);
+  const top = newestKey(ring);
+  if (top) {
+    ckCache.set(conversationId, top.ck);
+    ckEpochCache.set(conversationId, top.epoch);
+  }
+  return ring;
+}
+
+/** Decrypt a message body under whichever held epoch opens it (newest first). */
+export async function decryptBodyAnyEpoch(ring: Keyring, body: string): Promise<string> {
+  return (await decryptAnyEpoch(ring, (ck) => decryptBody(ck, body))).value;
+}
+
+/**
+ * ROTATE: mint a fresh CK at epoch+1 and seal it ONLY to the REMAINING members'
+ * devices (the removed/left member is not in `remainingMemberBeeIds`, so they get no
+ * copy and cannot read anything sent from here on). Old epochs stay for history.
+ *
+ * Refuses when this device holds no key (an unkeyed device minting would orphan
+ * history). Uses the server-atomic `comms_rotate_conversation_key` when deployed
+ * (refuses a taken epoch -> we re-read and go one higher); otherwise falls back to
+ * `comms_put_conversation_keys`, which cannot detect a lost race (see KEYROT1 report).
+ */
+export async function rotateConversationKey(
+  beeId: string,
+  conversationId: string,
+  remainingMemberBeeIds: string[],
+): Promise<{ epoch: number; ck: Uint8Array }> {
+  const sodium = await S();
+  await ensureIdentity(beeId);
+  let ring = await getConversationKeyring(beeId, conversationId, { fresh: true });
+  if (!ring.size) throw new Error('no conversation key held; cannot rotate');
+  const members = uniq([beeId, ...remainingMemberBeeIds]);
+  const targets = rotationTargets(members, await fetchMemberDeviceKeys(members));
+  if (!targets.length) throw new Error('no member device keys to seal to');
+
+  let attempt = 0;
+  let epoch: number | null = nextEpoch(ring.keys());
+  while (epoch !== null) {
+    attempt++;
+    const ck = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+    const wrapped = targets.map((k) => ({
+      bee_id: k.beeId,
+      device_id: k.deviceId,
+      wrapped_key: sodium.to_base64(
+        sodium.crypto_box_seal(ck, k.publicKey),
+        sodium.base64_variants.ORIGINAL,
+      ),
+    }));
+    const atomic = await db().rpc('comms_rotate_conversation_key', {
+      p_conversation_id: conversationId,
+      p_new_epoch: epoch,
+      p_wrapped: wrapped,
+    });
+    if (atomic.error) {
+      const msg = `${atomic.error.code ?? ''} ${atomic.error.message ?? ''}`;
+      if (/epoch_taken/i.test(msg)) {
+        ring = await getConversationKeyring(beeId, conversationId, { fresh: true });
+        epoch = nextAttemptEpoch(Math.max(0, ...Array.from(ring.keys())), attempt);
+        continue;
+      }
+      if (/42883|PGRST202|could not find the function/i.test(msg)) {
+        // atomic RPC not deployed yet: re-check the highest epoch, then plain put.
+        const held = await getHeldHighestEpoch(beeId, conversationId);
+        const e = Math.max(epoch, held + 1);
+        const put = await db().rpc('comms_put_conversation_keys', {
+          p_conversation_id: conversationId,
+          p_epoch: e,
+          p_wrapped: wrapped,
+        });
+        if (put.error) throw put.error;
+        epoch = e;
+      } else {
+        throw atomic.error;
+      }
+    }
+    invalidateConversationKeys(conversationId);
+    await getConversationKeyring(beeId, conversationId, { fresh: true });
+    ckCache.set(conversationId, ck);
+    ckEpochCache.set(conversationId, epoch);
+    ckRingCache.get(conversationId)?.set(epoch, ck);
+    return { epoch, ck };
+  }
+  throw new Error('key rotation lost the epoch race; will retry on next send');
 }
 
 // ── message body encrypt / decrypt ───────────────────────────────────────────

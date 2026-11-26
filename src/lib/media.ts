@@ -1,5 +1,7 @@
 import * as FileSystem from 'expo-file-system';
-import { decryptBytes, encryptBytes, getConversationKey } from './e2ee';
+import { decryptBytes, encryptBytes, getConversationKeyring } from './e2ee';
+import { decryptAnyEpoch } from './keyEpochCore';
+import { getSendKey } from './comms';
 import { myBeeId } from './calls';
 import { getSupabase } from './supabase';
 
@@ -130,7 +132,7 @@ async function sealAndUpload(
   uploadType: string,
 ): Promise<string> {
   const bee = await myBeeId();
-  const ck = await getConversationKey(bee, conversationId);
+  const ck = await getSendKey(conversationId); // KEYROT1: newest epoch, rotating first if owed
   if (!ck) throw new Error('Encryption is still setting up for this conversation — try again in a moment.');
   const b64 = await FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 });
   const plain = b64ToBytes(b64);
@@ -196,14 +198,15 @@ export async function decryptMediaToLocalUri(
   payload: CommsMediaPayload,
 ): Promise<string> {
   const bee = await myBeeId();
-  const ck = await getConversationKey(bee, conversationId);
-  if (!ck) throw new Error('no conversation key on this device');
+  const ring = await getConversationKeyring(bee, conversationId);
+  if (!ring.size) throw new Error('no conversation key on this device');
   const { data, error } = await req().storage.from(MEDIA_BUCKET).createSignedUrl(payload.path, SIGNED_URL_TTL);
   if (error || !data?.signedUrl) throw new Error(error?.message ?? 'could not sign media URL');
   const res = await fetch(data.signedUrl);
   if (!res.ok) throw new Error(`fetch failed (${res.status})`);
   const sealed = new Uint8Array(await res.arrayBuffer());
-  const plain = await decryptBytes(ck, sealed);
+  // media may predate a key rotation: open under whichever held epoch fits.
+  const plain = (await decryptAnyEpoch(ring, (ck) => decryptBytes(ck, sealed))).value;
   const outExt = payload.kind === 'image' ? guessImageExt(payload.mime) : guessAudioExt(payload.mime);
   const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? '';
   const outUri = `${dir}wgm-${await randomHex16()}.${outExt}`;

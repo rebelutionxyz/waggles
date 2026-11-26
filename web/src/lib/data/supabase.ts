@@ -37,15 +37,19 @@ import type {
 } from '@/lib/contract';
 import { canAuthenticate, getClient } from '@/lib/supabase/client';
 import {
-  decryptBody,
+  decryptBodyAnyEpoch,
   decryptBytes,
   encryptBody,
   encryptBytes,
   establishConversationKey,
   getConversationKey,
+  getConversationKeyring,
+  getHeldHighestEpoch,
   isEncryptedBody,
   resealConversationKey,
+  rotateConversationKey,
 } from '@/lib/e2ee';
+import { decryptAnyEpoch, newestKey, shouldRotate } from '@/lib/keyEpochCore';
 
 /**
  * TALK_MEDIA1: TALK's OWN storage bucket, proposed (not applied - see
@@ -126,7 +130,7 @@ async function sendSealedMedia(
   bytes: Uint8Array,
   media: Omit<TalkMediaPayload, 'url'>,
 ): Promise<SendResult> {
-  const ck = await getConversationKey(myId, conversationId).catch(() => null);
+  const ck = await getSendKey(client, myId, conversationId);
   if (!ck) {
     return {
       ok: false,
@@ -177,6 +181,97 @@ function db(): SupabaseClient {
   return getClient();
 }
 
+// ── WAGGLES_KEYROT1 (parity for TALK_KEYROT1): key rotation on removal / leave ──
+// Owner ruling OWNER_RULING_TALK_V1_20261126 2a. A removed member must not be able to
+// read anything sent after the removal, so a remaining member's client rotates the
+// conversation key. Two triggers: (1) the remover rotates right after removing; (2) the
+// server flags `comms_conversations.key_rotation_needed` on removal AND on leave, and
+// the NEXT SENDER rotates before sending. The remover also remembers an unfinished
+// rotation locally, so it still rotates on its next send if it went offline mid-way.
+const ROT_PENDING_LS = 'hc_waggles_rotation_pending';
+function readRotationPending(): string[] {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(ROT_PENDING_LS) ?? '[]') as string[];
+  } catch {
+    return [];
+  }
+}
+function writeRotationPending(ids: string[]): void {
+  try {
+    globalThis.localStorage?.setItem(ROT_PENDING_LS, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    /* storage unavailable - the server flag still covers this */
+  }
+}
+
+/** Server-side "rotation owed" flag. Column absent (draft not applied) reads as false. */
+async function serverRotationFlag(client: SupabaseClient, conversationId: string): Promise<boolean> {
+  const { data, error } = await client
+    .from('comms_conversations')
+    .select('key_rotation_needed')
+    .eq('id', conversationId)
+    .maybeSingle();
+  if (error) return false;
+  return !!(data as { key_rotation_needed?: boolean } | null)?.key_rotation_needed;
+}
+
+/** Rotate to the CURRENT participants (call only AFTER the removal/leave has landed). */
+async function rotateToCurrentMembers(
+  client: SupabaseClient,
+  myId: string,
+  conversationId: string,
+): Promise<boolean> {
+  try {
+    const { data, error } = await client
+      .from('comms_participants')
+      .select('bee_id')
+      .eq('conversation_id', conversationId);
+    if (error) return false;
+    const members = ((data ?? []) as { bee_id: string }[]).map((r) => r.bee_id);
+    if (!members.includes(myId)) return false;
+    await rotateConversationKey(myId, conversationId, members);
+    writeRotationPending(readRotationPending().filter((id) => id !== conversationId));
+    // the server flag is cleared inside comms_rotate_conversation_key (draft); on the
+    // plain-put fallback it stays set and the next send rotates once more (harmless).
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The key a SENDER must encrypt under: the newest epoch this device holds, after
+ * (a) picking up a rotation another member already did, and (b) performing a rotation
+ * that a removal/leave left owed. Null = no key on this device yet (never rotates
+ * keyless - that would orphan history).
+ */
+async function getSendKey(
+  client: SupabaseClient,
+  myId: string,
+  conversationId: string,
+): Promise<Uint8Array | null> {
+  let ring = await getConversationKeyring(myId, conversationId).catch(() => null);
+  if (!ring || !ring.size) return null;
+  try {
+    const held = await getHeldHighestEpoch(myId, conversationId);
+    if (held > (newestKey(ring)?.epoch ?? 0)) {
+      ring = await getConversationKeyring(myId, conversationId, { fresh: true });
+    }
+    const owed = shouldRotate({
+      serverFlag: await serverRotationFlag(client, conversationId),
+      localPending: readRotationPending().includes(conversationId),
+      holdsKey: ring.size > 0,
+    });
+    if (owed && (await rotateToCurrentMembers(client, myId, conversationId))) {
+      ring = await getConversationKeyring(myId, conversationId);
+    }
+  } catch {
+    /* rotation is best-effort here: send under the newest key we hold rather than
+       block the message; the flag stays set so the next send retries. */
+  }
+  return newestKey(ring)?.ck ?? null;
+}
+
 /** Shared by decryptMediaToObjectUrl/saveMediaToStudio: fetch the ciphertext
     at `media.url` and decrypt it under the conversation key. Throws an
     honest, user-facing message on either failure - never a guess. */
@@ -186,12 +281,13 @@ async function decryptMediaBytes(
   conversationId: string,
   media: TalkMediaPayload,
 ): Promise<Uint8Array> {
-  const ck = await getConversationKey(myId, conversationId).catch(() => null);
-  if (!ck) throw new Error('Encryption is still linking this device - try again in a moment.');
+  const ring = await getConversationKeyring(myId, conversationId).catch(() => null);
+  if (!ring || !ring.size) throw new Error('Encryption is still linking this device - try again in a moment.');
   const res = await fetch(media.url);
   if (!res.ok) throw new Error(`fetch failed (${res.status})`);
   const sealed = new Uint8Array(await res.arrayBuffer());
-  return decryptBytes(ck, sealed);
+  // media may predate a key rotation: open under whichever held epoch fits.
+  return (await decryptAnyEpoch(ring, (ck) => decryptBytes(ck, sealed))).value;
 }
 
 /**
@@ -493,7 +589,7 @@ export const supabaseTalkData: TalkData = {
     const members = participants.get(conversationId) ?? [];
     const handleOf = new Map(members.map((p) => [p.beeId, p.handle]));
 
-    let ck: Uint8Array | null = null;
+    let ring: Awaited<ReturnType<typeof getConversationKeyring>> | null = null;
     if (myId) {
       const { data: convRow } = await client
         .from('comms_conversations')
@@ -505,7 +601,8 @@ export const supabaseTalkData: TalkData = {
         createdBy: (convRow as { created_by: string | null } | null)?.created_by ?? null,
         participants: members,
       });
-      ck = await getConversationKey(myId, conversationId).catch(() => null);
+      // KEYROT1: every epoch this device holds, fresh (a rotation may have landed).
+      ring = await getConversationKeyring(myId, conversationId, { fresh: true }).catch(() => null);
     }
 
     const { data, error } = await client
@@ -543,11 +640,11 @@ export const supabaseTalkData: TalkData = {
       if (row.deleted_at) {
         // tombstone - nothing to show, and never a decrypt attempt on it.
       } else if (isCiphertext) {
-        if (!ck) {
+        if (!ring || !ring.size) {
           keyPending = true; // no key on THIS device yet - see e2ee.ts's header comment
         } else {
           try {
-            const decrypted = await decryptBody(ck, raw);
+            const decrypted = await decryptBodyAnyEpoch(ring, raw);
             if (row.content_type === 'media') {
               // TALK_MEDIA1: the pointer JSON was itself the encrypted body -
               // a malformed/unparseable pointer renders as `undecryptable`,
@@ -610,7 +707,7 @@ export const supabaseTalkData: TalkData = {
     const myId = await myBeeId(client);
     if (!myId) return { ok: false, reason: 'Sign in to send a message.' };
 
-    const ck = await getConversationKey(myId, conversationId).catch(() => null);
+    const ck = await getSendKey(client, myId, conversationId);
     if (!ck) {
       return {
         ok: false,
@@ -769,6 +866,14 @@ export const supabaseTalkData: TalkData = {
       p_bee_id: beeId,
     });
     if (error) return { ok: false, reason: error.message?.trim() || 'Could not remove that Bee.' };
+    // KEYROT1: the removed Bee still holds the old content key, so cut them off from
+    // everything sent from here on. Mark the rotation owed FIRST so a crash or going
+    // offline mid-way leaves it pending (the next send finishes it), then rotate.
+    const myId = await myBeeId(client);
+    if (myId) {
+      writeRotationPending([...readRotationPending(), conversationId]);
+      await rotateToCurrentMembers(client, myId, conversationId);
+    }
     return { ok: true };
   },
 
@@ -836,7 +941,7 @@ export const supabaseTalkData: TalkData = {
     const client = db();
     const myId = await myBeeId(client);
     if (!myId) return { ok: false, reason: 'Sign in to edit a message.' };
-    const ck = await getConversationKey(myId, conversationId).catch(() => null);
+    const ck = await getSendKey(client, myId, conversationId);
     if (!ck) return { ok: false, reason: 'Encryption is still linking this device - try again in a moment.' };
     const enc = await encryptBody(ck, trimmed);
     const { error } = await client.rpc('comms_edit_message', { p_message_id: messageId, p_body: enc });
