@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { NewPasswordForm } from '@/components/auth/forms';
+import { NewPasswordForm, RecoveryLinkForm } from '@/components/auth/forms';
 import { useSession } from '@/lib/auth';
 import styles from './ResetScreen.module.css';
 
@@ -40,7 +40,8 @@ export function ResetScreen() {
       <div className={styles.wrap}>
         <span className="eyebrow">Reset password</span>
         <h1 className={styles.title}>This reset link is invalid or has expired</h1>
-        <p className={styles.sub}>Request a new one from sign-in.</p>
+        <p className={styles.sub}>Enter your email and we will send a fresh one to this page.</p>
+        <RecoveryLinkForm />
         <Link className={styles.link} href="/sign-in">
           Back to sign in &rarr;
         </Link>

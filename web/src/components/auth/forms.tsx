@@ -198,6 +198,63 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
 }
 
 /**
+ * AUTH_RESET1 — the "Send a new link" form on /reset when the recovery link is
+ * invalid, expired, or already used. Sends the same request as SignInForm's
+ * "Forgot password?" flow, pinned to `<origin>/reset` so the next link returns
+ * the member to this page rather than the Supabase Site URL.
+ */
+export function RecoveryLinkForm() {
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    setBusy(true);
+    try {
+      const { error } = await getBrowserClient().auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/reset`,
+      });
+      if (error) throw new Error(error.message);
+      setSent(true);
+    } catch (e2) {
+      setErr(describe(e2));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (sent) {
+    return (
+      <p className="waggle-auth-notice">
+        If that address has an account, a new reset link is on its way. Check your email.
+      </p>
+    );
+  }
+
+  return (
+    <form onSubmit={submit} className="waggle-auth">
+      <label>
+        <span>Email</span>
+        <input
+          type="email"
+          autoComplete="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
+      </label>
+      {err && <p className="waggle-auth-error">{err}</p>}
+      <button type="submit" disabled={busy}>
+        {busy ? 'Working…' : 'Send a new link'}
+      </button>
+    </form>
+  );
+}
+
+/**
  * Renders `children` when signed in, and the sign-in form when not.
  *
  * `session` is accepted for call-site compatibility with the component this
