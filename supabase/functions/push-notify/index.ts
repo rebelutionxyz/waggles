@@ -2,34 +2,42 @@
 // WAGGLES fork — push-notify edge function.
 //
 // WAGGLES_PUSH1 (2026-09-29). NATIVE counterpart of TheMANUAL.tech's
-// push-send-message (which sends Web Push via VAPID). React Native uses the Expo
-// push service instead, so the transport differs; the SHAPE is mirrored exactly:
-// caller-auth check, service-role lookups, verify the message is really the
-// caller's, content-blind payload, stale-token cleanup.
+// push-send-message. Native devices use the Expo push service.
+//
+// WEBPUSH1 (2026-11-26). Browser counterpart: also sends Web Push (VAPID) to
+// every subscription in bee_web_push_subscriptions for the other participants.
+// Same transport as TheMANUAL.tech's push-send-message (npm:web-push).
+// The web path needs the migration _drafts/20261126120000_waggles_web_push.sql
+// applied first; until then bee_web_push_subscriptions does not exist and the
+// web query returns an error that is treated as "no web subscriptions".
 //
 // CONTENT-BLIND BY CONSTRUCTION: comms_send enforces is_encrypted=true, so this
-// function never has plaintext. The payload is a GENERIC "New message" — no
-// sender handle, no body preview, nothing. The only routing datum is the
-// conversation id in data{}, used by the client to deep-link on tap.
+// function never has plaintext. Expo payload: generic "New message". Web payload:
+// "New message from @handle" and the conversation id (routing only). No body.
 //
 // CLIENT-INVOKED, fire-and-forget, right after a successful comms_send
-// (src/lib/push.ts → notifyNewMessage), mirroring the constellation's
-// push-send / push-send-message client-invoke precedent — NOT a DB trigger.
+// (src/lib/push.ts → notifyNewMessage for native; web/src/lib/data → web path),
+// NOT a DB trigger.
 //
-// DEPLOY IS OWNER/LEAD-GATED (DEPLOY AMENDMENT): ships to the FORK project
-// fzmuobbboknhvpkqetxn, NOT the constellation. Requires the fork project's own
-// SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY. No third-party
-// secret: the Expo push endpoint needs no server key for Expo push tokens.
-// A self-hoster who doesn't want push simply never deploys this function and
-// leaves PUSH_ENABLED false in the client.
+// DEPLOY IS OWNER/LEAD-GATED. Ships to the FORK project, not the constellation.
+// Secrets (set by the owner, never read by code or agents):
+//   VAPID_PUBLIC_KEY   — the public half; also NEXT_PUBLIC_VAPID_PUBLIC_KEY in web/
+//   VAPID_PRIVATE_KEY  — the private half; edge secret only
+//   VAPID_SUBJECT      — mailto: or https: contact URI required by web-push
+// If VAPID_* are unset the web path is skipped; the Expo path is unaffected.
 // ============================================================================
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import webpush from "npm:web-push@3.6.7";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+const VAPID_PUBLIC = (Deno.env.get("VAPID_PUBLIC_KEY") ?? "").trim();
+const VAPID_PRIVATE = (Deno.env.get("VAPID_PRIVATE_KEY") ?? "").trim();
+const VAPID_SUBJECT = (Deno.env.get("VAPID_SUBJECT") ?? "").trim();
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
@@ -85,50 +93,103 @@ Deno.serve(async (req) => {
     const beeIds = (parts ?? []).map((p: { bee_id: string }) => p.bee_id);
     if (!beeIds.length) return json({ ok: true, sent: 0 });
 
+    // Native (Expo) tokens.
     const { data: toks } = await svc
       .from("bee_push_tokens")
       .select("token")
       .in("bee_id", beeIds);
     const tokens = (toks ?? []).map((t: { token: string }) => t.token);
-    if (!tokens.length) return json({ ok: true, sent: 0 });
 
-    // Content-blind payload: generic text; the conversation id is the only datum,
-    // used solely for the deep-link on tap.
-    const messages = tokens.map((to) => ({
-      to,
-      title: "Waggles",
-      body: "New message",
-      sound: "default",
-      channelId: "messages",
-      data: { conversation_id },
-    }));
+    // Browser (Web Push) subscriptions. Errors here (table not yet applied) mean
+    // "none", so the native path is never blocked by the web migration.
+    const { data: webSubs, error: webErr } = await svc
+      .from("bee_web_push_subscriptions")
+      .select("endpoint, p256dh, auth_secret")
+      .in("bee_id", beeIds);
+    const subs = webErr ? [] : (webSubs ?? []);
 
-    const resp = await fetch(EXPO_PUSH_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "Accept-Encoding": "gzip, deflate",
-      },
-      body: JSON.stringify(messages),
-    });
-    const result = await resp.json().catch(() => ({}));
+    if (!tokens.length && !subs.length) return json({ ok: true, sent: 0 });
 
-    // Expo returns a per-message ticket array; a DeviceNotRegistered error means
-    // the token is dead — delete it so the table self-heals.
-    const tickets: Array<{ status?: string; details?: { error?: string } }> =
-      Array.isArray(result?.data) ? result.data : [];
-    const stale: string[] = [];
-    tickets.forEach((tk, i) => {
-      if (tk?.status === "error" && tk?.details?.error === "DeviceNotRegistered") {
-        stale.push(tokens[i]);
+    let sent = 0;
+
+    // ── Expo (native) ────────────────────────────────────────────────────────
+    if (tokens.length) {
+      // Content-blind payload: generic text; the conversation id is the only datum,
+      // used solely for the deep-link on tap.
+      const messages = tokens.map((to) => ({
+        to,
+        title: "Waggles",
+        body: "New message",
+        sound: "default",
+        channelId: "messages",
+        data: { conversation_id },
+      }));
+
+      const resp = await fetch(EXPO_PUSH_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate",
+        },
+        body: JSON.stringify(messages),
+      });
+      const result = await resp.json().catch(() => ({}));
+
+      // Expo returns a per-message ticket array; a DeviceNotRegistered error means
+      // the token is dead — delete it so the table self-heals.
+      const tickets: Array<{ status?: string; details?: { error?: string } }> =
+        Array.isArray(result?.data) ? result.data : [];
+      const stale: string[] = [];
+      tickets.forEach((tk, i) => {
+        if (tk?.status === "error" && tk?.details?.error === "DeviceNotRegistered") {
+          stale.push(tokens[i]);
+        }
+      });
+      if (stale.length) {
+        await svc.from("bee_push_tokens").delete().in("token", stale);
       }
-    });
-    if (stale.length) {
-      await svc.from("bee_push_tokens").delete().in("token", stale);
+
+      sent += tickets.filter((tk) => tk?.status === "ok").length || tokens.length;
     }
 
-    const sent = tickets.filter((tk) => tk?.status === "ok").length || tokens.length;
+    // ── Web Push (browser) ───────────────────────────────────────────────────
+    if (subs.length && VAPID_PUBLIC && VAPID_PRIVATE && VAPID_SUBJECT) {
+      webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
+
+      // Sender handle only — never content. Falls back to a generic word.
+      const { data: sender } = await svc
+        .from("profiles")
+        .select("handle")
+        .eq("id", senderId)
+        .maybeSingle();
+      const who = sender?.handle ? `@${sender.handle}` : "someone";
+      const payload = JSON.stringify({
+        title: "Waggles",
+        body: `New message from ${who}`,
+        conversation_id,
+      });
+
+      const stale: string[] = [];
+      await Promise.all(
+        subs.map(async (s: { endpoint: string; p256dh: string; auth_secret: string }) => {
+          try {
+            await webpush.sendNotification(
+              { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth_secret } },
+              payload,
+            );
+            sent++;
+          } catch (e) {
+            const code = (e as { statusCode?: number })?.statusCode;
+            if (code === 404 || code === 410) stale.push(s.endpoint);
+          }
+        }),
+      );
+      if (stale.length) {
+        await svc.from("bee_web_push_subscriptions").delete().in("endpoint", stale);
+      }
+    }
+
     return json({ ok: true, sent });
   } catch (e) {
     return json({ error: String((e as Error)?.message ?? e) }, 500);

@@ -21,6 +21,7 @@
 
 import { useRouter } from 'next/navigation';
 import { AuthGate } from '@/components/auth/forms';
+import { WebPushToggle } from '@/components/pwa/WebPushToggle';
 import { signOut, useSession } from '@/lib/auth';
 
 function Row({ label, onClick }: { label: string; onClick: () => void }) {
@@ -104,6 +105,8 @@ export function ProfilePanel({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
+
+      <WebPushToggle />
 
       <Row
         label="Sign out"

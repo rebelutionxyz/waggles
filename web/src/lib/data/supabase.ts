@@ -207,8 +207,10 @@ async function decryptMediaBytes(
  * constellation's clients already call ahead of its own deploy.
  */
 function ringMessagePush(client: SupabaseClient, conversationId: string, messageId: string): void {
+  // WEBPUSH1: the fork's sender is `push-notify` (Expo for native + Web Push for
+  // browsers). `push-send-message` is TheMANUAL's name and is not on this project.
   client.functions
-    .invoke('push-send-message', { body: { conversation_id: conversationId, message_id: messageId } })
+    .invoke('push-notify', { body: { conversation_id: conversationId, message_id: messageId } })
     .catch(() => {});
 }
 

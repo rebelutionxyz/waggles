@@ -86,3 +86,44 @@ self.addEventListener('fetch', (event) => {
   // Everything else (RSC data, API routes, dynamic assets) — straight to the
   // network, never cached.
 });
+
+/* WEBPUSH1 — Web Push. The server sends only a generic title/body plus the
+ * conversation id (the one routing datum). Content-blind: no message text ever
+ * reaches this worker. */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = {};
+  }
+  const title = typeof data.title === 'string' ? data.title : 'Waggles';
+  const body = typeof data.body === 'string' ? data.body : 'New message';
+  const conversationId = typeof data.conversation_id === 'string' ? data.conversation_id : null;
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag: conversationId ? `c:${conversationId}` : 'waggles',
+      data: { conversationId },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const id = event.notification.data ? event.notification.data.conversationId : null;
+  const target = id ? `${BASE}/c/${encodeURIComponent(id)}` : `${BASE}/`;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if (new URL(client.url).origin === self.location.origin && 'focus' in client) {
+          if ('navigate' in client && client.url !== new URL(target, self.location.origin).href) {
+            void client.navigate(target);
+          }
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    }),
+  );
+});
