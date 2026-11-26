@@ -30,6 +30,7 @@ import { Inbox, Sparkles } from 'lucide-react';
 import { usePathname, useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { KeyKeepBanners } from '@/components/shell/KeyKeepBanners';
 import { ProfilePanel } from '@/components/shell/ProfilePanel';
 import { CallProvider } from '@/components/talk/CallProvider';
 import { useSession } from '@/lib/auth';
@@ -122,6 +123,7 @@ export function TalkShell({ children }: { children: ReactNode }) {
       </aside>
 
       <main className="waggle-content">
+        <KeyKeepBanners />
         <CallProvider>{children}</CallProvider>
       </main>
 

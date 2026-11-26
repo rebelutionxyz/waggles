@@ -106,22 +106,29 @@ async function idbPut(key: string, val: Uint8Array): Promise<void> {
 // Each browser/device gets its own id and its own keypair; a conversation's
 // content key is sealed once PER DEVICE, so one account works across many
 // devices without a later device overwriting an earlier device's key.
-let deviceIdCache: string | null = null;
-export async function getDeviceId(): Promise<string> {
-  if (deviceIdCache) return deviceIdCache;
-  const sodium = await S();
-  const existing = await idbGet('device_id');
-  if (existing) {
-    deviceIdCache = sodium.to_string(existing);
-    return deviceIdCache;
+// TALK_KEYKEEP1 item 2 (ported): memoise the in-flight promise, not just the
+// resolved value. Concurrent callers used to all see "no device_id", each mint
+// one, and each write — phantom device rows.
+let deviceIdPromise: Promise<string> | null = null;
+export function getDeviceId(): Promise<string> {
+  if (!deviceIdPromise) {
+    deviceIdPromise = (async () => {
+      const sodium = await S();
+      const existing = await idbGet('device_id');
+      if (existing) return sodium.to_string(existing);
+      const did = sodium.to_base64(
+        sodium.randombytes_buf(16),
+        sodium.base64_variants.URLSAFE_NO_PADDING,
+      );
+      await idbPut('device_id', sodium.from_string(did));
+      return did;
+    })();
+    // A failed read/write must not poison the memo forever.
+    deviceIdPromise.catch(() => {
+      deviceIdPromise = null;
+    });
   }
-  const did = sodium.to_base64(
-    sodium.randombytes_buf(16),
-    sodium.base64_variants.URLSAFE_NO_PADDING,
-  );
-  await idbPut('device_id', sodium.from_string(did));
-  deviceIdCache = did;
-  return did;
+  return deviceIdPromise;
 }
 
 // ── identity ──────────────────────────────────────────────────────────────
@@ -130,26 +137,107 @@ export interface Identity {
   publicKey: Uint8Array;
   privateKey: Uint8Array;
 }
-const identityCache = new Map<string, Identity>();
+// TALK_KEYKEEP1 item 2 (identity side, ported): memoise the in-flight promise so
+// two concurrent callers cannot each mint a keypair before the cache is set.
+const identityPromise = new Map<string, Promise<Identity>>();
 
 /** Load this Bee's identity on THIS device, generating + registering one on first use. */
-export async function ensureIdentity(beeId: string): Promise<Identity> {
-  const cached = identityCache.get(beeId);
-  if (cached) return cached;
+export function ensureIdentity(beeId: string): Promise<Identity> {
+  let p = identityPromise.get(beeId);
+  if (!p) {
+    p = loadOrMintIdentity(beeId);
+    identityPromise.set(beeId, p);
+    // A failed attempt must be retryable, not cached forever.
+    p.catch(() => identityPromise.delete(beeId));
+  }
+  return p;
+}
+
+/** Event fired when this browser has lost its local key but the Bee already has device keys. */
+export const LOST_KEY_EVENT = 'waggles:lost-key';
+
+async function loadOrMintIdentity(beeId: string): Promise<Identity> {
   const sodium = await S();
   let sk = await idbGet(`sk:${beeId}`);
   let pk = await idbGet(`pk:${beeId}`);
   if (!sk || !pk) {
+    // TALK_KEYKEEP1 item 3 (ported): still mint (so new messages work) — but if
+    // this Bee already has device keys on the server, record it and tell the user.
+    const alreadyKeyed = await hasPublishedKeys(beeId);
     const kp = sodium.crypto_box_keypair();
     sk = kp.privateKey;
     pk = kp.publicKey;
     await idbPut(`sk:${beeId}`, sk);
     await idbPut(`pk:${beeId}`, pk);
+    if (alreadyKeyed) await recordLostKey(beeId);
   }
   const id: Identity = { beeId, publicKey: pk, privateKey: sk };
-  identityCache.set(beeId, id);
   await ensurePublished(id); // register THIS device's key (never clobbers other devices)
+  void requestPersistentStorage();
   return id;
+}
+
+async function hasPublishedKeys(beeId: string): Promise<boolean> {
+  try {
+    const { data, error } = await db()
+      .from('bee_keys')
+      .select('device_id')
+      .eq('bee_id', beeId)
+      .limit(1);
+    if (error) return false;
+    return (data ?? []).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const enc = new TextEncoder();
+async function recordLostKey(beeId: string) {
+  await idbPut(`lost_key_at:${beeId}`, enc.encode(new Date().toISOString()));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(LOST_KEY_EVENT, { detail: { beeId } }));
+  }
+}
+
+/** The timestamp this browser lost its key, or null (also null once dismissed). */
+export async function getLostKeyNotice(beeId: string): Promise<string | null> {
+  const at = await idbGet(`lost_key_at:${beeId}`);
+  if (!at) return null;
+  const dismissed = await idbGet(`lost_key_dismissed:${beeId}`);
+  if (dismissed) return null;
+  return new TextDecoder().decode(at);
+}
+
+export async function dismissLostKeyNotice(beeId: string): Promise<void> {
+  await idbPut(`lost_key_dismissed:${beeId}`, enc.encode(new Date().toISOString()));
+}
+
+/**
+ * TALK_KEYKEEP1 item 1 (ported): ask the browser not to evict this origin's
+ * storage. Result recorded in IDB under `storage_persist`. Safari may decline;
+ * a Home Screen install improves the odds.
+ */
+let persistRequested = false;
+export async function requestPersistentStorage(): Promise<string> {
+  if (persistRequested) return readPersistResult();
+  persistRequested = true;
+  let result = 'unsupported';
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      const already = (await navigator.storage.persisted?.()) ?? false;
+      const granted = already || (await navigator.storage.persist());
+      result = granted ? 'granted' : 'denied';
+    }
+  } catch {
+    result = 'denied';
+  }
+  await idbPut('storage_persist', enc.encode(`${result} ${new Date().toISOString()}`));
+  return result;
+}
+
+async function readPersistResult(): Promise<string> {
+  const v = await idbGet('storage_persist');
+  return v ? new TextDecoder().decode(v) : 'unknown';
 }
 
 async function ensurePublished(id: Identity) {
@@ -590,7 +678,7 @@ export async function importRecoveryCode(beeId: string, code: string): Promise<v
   const pk = sodium.crypto_scalarmult_base(sk); // X25519 public from secret
   await idbPut(`sk:${beeId}`, sk);
   await idbPut(`pk:${beeId}`, pk);
-  identityCache.delete(beeId);
+  identityPromise.delete(beeId);
   ckCache.clear();
   await ensurePublished({ beeId, publicKey: pk, privateKey: sk });
 }

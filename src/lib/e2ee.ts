@@ -118,19 +118,25 @@ async function pkPut(beeId: string, pk: Uint8Array): Promise<void> {
 
 // ── device id (stable per install) ───────────────────────────────────────────
 const DEVICE_KEY = 'waggles.device_id';
-let deviceIdCache: string | null = null;
-export async function getDeviceId(): Promise<string> {
-  if (deviceIdCache) return deviceIdCache;
-  const existing = await AsyncStorage.getItem(DEVICE_KEY);
-  if (existing) {
-    deviceIdCache = existing;
-    return existing;
+// TALK_KEYKEEP1 item 2 (ported): memoise the in-flight promise. Concurrent
+// callers used to each mint a device id and each write — phantom device rows.
+let deviceIdPromise: Promise<string> | null = null;
+export function getDeviceId(): Promise<string> {
+  if (!deviceIdPromise) {
+    deviceIdPromise = (async () => {
+      const existing = await AsyncStorage.getItem(DEVICE_KEY);
+      if (existing) return existing;
+      const sodium = await S();
+      const did = sodium.to_base64(sodium.randombytes_buf(16), sodium.base64_variants.URLSAFE_NO_PADDING);
+      await AsyncStorage.setItem(DEVICE_KEY, did);
+      return did;
+    })();
+    // A failed read/write must not poison the memo forever.
+    deviceIdPromise.catch(() => {
+      deviceIdPromise = null;
+    });
   }
-  const sodium = await S();
-  const did = sodium.to_base64(sodium.randombytes_buf(16), sodium.base64_variants.URLSAFE_NO_PADDING);
-  await AsyncStorage.setItem(DEVICE_KEY, did);
-  deviceIdCache = did;
-  return did;
+  return deviceIdPromise;
 }
 
 // ── identity ─────────────────────────────────────────────────────────────────
@@ -139,26 +145,83 @@ export interface Identity {
   publicKey: Uint8Array;
   privateKey: Uint8Array;
 }
-const identityCache = new Map<string, Identity>();
+// TALK_KEYKEEP1 item 2 (identity side, ported): memoise the in-flight promise so
+// two concurrent callers cannot each mint a keypair before the cache is set.
+const identityPromise = new Map<string, Promise<Identity>>();
 
 /** Load this Bee's identity on THIS device, generating + registering one on first use. */
-export async function ensureIdentity(beeId: string): Promise<Identity> {
-  const cached = identityCache.get(beeId);
-  if (cached) return cached;
+export function ensureIdentity(beeId: string): Promise<Identity> {
+  let p = identityPromise.get(beeId);
+  if (!p) {
+    p = loadOrMintIdentity(beeId);
+    identityPromise.set(beeId, p);
+    // A failed attempt must be retryable, not cached forever.
+    p.catch(() => identityPromise.delete(beeId));
+  }
+  return p;
+}
+
+// TALK_KEYKEEP1 item 3 (ported, native): there is no window event on RN, so the
+// lost-key notice uses a tiny listener set. Subscribe via onLostKey().
+type LostKeyListener = (beeId: string) => void;
+const lostKeyListeners = new Set<LostKeyListener>();
+export function onLostKey(listener: LostKeyListener): () => void {
+  lostKeyListeners.add(listener);
+  return () => {
+    lostKeyListeners.delete(listener);
+  };
+}
+
+async function loadOrMintIdentity(beeId: string): Promise<Identity> {
   const sodium = await S();
   let sk = await skGet(beeId);
   let pk = await pkGet(beeId);
   if (!sk || !pk) {
+    // Still mint (so new messages work) — but if this Bee already has device
+    // keys on the server, record it and tell the Bee.
+    const alreadyKeyed = await hasPublishedKeys(beeId);
     const kp = sodium.crypto_box_keypair();
     sk = kp.privateKey;
     pk = kp.publicKey;
     await skPut(beeId, sk);
     await pkPut(beeId, pk);
+    if (alreadyKeyed) await recordLostKey(beeId);
   }
   const id: Identity = { beeId, publicKey: pk, privateKey: sk };
-  identityCache.set(beeId, id);
   await ensurePublished(id); // register THIS device's key (never clobbers other devices)
   return id;
+}
+
+async function hasPublishedKeys(beeId: string): Promise<boolean> {
+  try {
+    const { data, error } = await db()
+      .from('bee_keys')
+      .select('device_id')
+      .eq('bee_id', beeId)
+      .limit(1);
+    if (error) return false;
+    return (data ?? []).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function recordLostKey(beeId: string) {
+  await AsyncStorage.setItem(`lost_key_at_${beeId}`, new Date().toISOString());
+  lostKeyListeners.forEach((l) => l(beeId));
+}
+
+/** The timestamp this device lost its key, or null (also null once dismissed). */
+export async function getLostKeyNotice(beeId: string): Promise<string | null> {
+  const at = await AsyncStorage.getItem(`lost_key_at_${beeId}`);
+  if (!at) return null;
+  const dismissed = await AsyncStorage.getItem(`lost_key_dismissed_${beeId}`);
+  if (dismissed) return null;
+  return at;
+}
+
+export async function dismissLostKeyNotice(beeId: string): Promise<void> {
+  await AsyncStorage.setItem(`lost_key_dismissed_${beeId}`, new Date().toISOString());
 }
 
 async function ensurePublished(id: Identity) {
@@ -605,7 +668,7 @@ export async function importRecoveryCode(beeId: string, code: string): Promise<v
   const pk = sodium.crypto_scalarmult_base(sk); // X25519 public from secret
   await skPut(beeId, sk);
   await pkPut(beeId, pk);
-  identityCache.delete(beeId);
+  identityPromise.delete(beeId);
   ckCache.clear();
   await ensurePublished({ beeId, publicKey: pk, privateKey: sk });
 }
@@ -633,7 +696,7 @@ export async function computeSafetyNumber(beeIds: string[]): Promise<string> {
 
 /** Wipe this device's identity + cached keys (sign-out on a shared device). */
 export async function wipeDeviceIdentity(beeId: string): Promise<void> {
-  identityCache.delete(beeId);
+  identityPromise.delete(beeId);
   ckCache.clear();
   ckEpochCache.clear();
   await SecureStore.deleteItemAsync(`sk_${beeId}`).catch(() => {});

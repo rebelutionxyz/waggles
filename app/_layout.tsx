@@ -5,6 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { registerGlobals } from '@livekit/react-native';
 import { AuthProvider } from '@/lib/auth';
 import { CallRing } from '@/components/CallRing';
+import { LostKeyNotice } from '@/components/LostKeyNotice';
 import { subscribeNotificationTaps } from '@/lib/push';
 
 // WAGGLES_CALLS1 — LiveKit RN needs WebRTC globals registered once at startup
@@ -26,6 +27,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <StatusBar style="auto" />
+        <LostKeyNotice />
         <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right' }} />
         <CallRing />
       </AuthProvider>
