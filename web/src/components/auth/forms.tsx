@@ -27,7 +27,19 @@
 
 import { type ReactNode, useState } from 'react';
 import { getBrowserClient } from '@/lib/supabase/client';
-import { checkPwned, deriveSplitKeys } from '@/lib/splitKey';
+import { checkPwned, deriveSplitKeys, setSessionEncKey } from '@/lib/splitKey';
+import { syncAfterSignIn, syncIdentityBackup } from '@/lib/keyBackup';
+
+/** Best-effort identity backup step. Never blocks sign-in: a failure only leaves the backup stale. */
+async function backupStep(run: (uid: string) => Promise<unknown>): Promise<void> {
+  try {
+    const { data } = await getBrowserClient().auth.getSession();
+    const uid = data.session?.user.id;
+    if (uid) await run(uid);
+  } catch {
+    /* the sign-in itself succeeded; the backup is retried on the next sign-in or reset */
+  }
+}
 
 type Mode = 'sign-in' | 'create' | 'forgot';
 
@@ -65,17 +77,22 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
           throw new Error('That password has appeared in a known data breach. Choose a different one.');
         }
         const keys = await deriveSplitKeys(email, password);
+        setSessionEncKey(keys.encKey);
         const { error } = await sb.auth.signUp({ email: email.trim(), password: keys.authKey });
         if (error) throw new Error(error.message);
         // Whether a session exists now depends on the project's email-confirm
         // setting, so say what is true rather than guessing.
         const { data } = await sb.auth.getSession();
-        if (data.session) onSignedIn?.();
+        if (data.session) {
+          await backupStep(syncAfterSignIn);
+          onSignedIn?.();
+        }
         else setNotice('Account created. Confirm your email, then sign in.');
         return;
       }
       // WAGGLES_SPLITKEY1: derive on the device and send only authKey.
       const keys = await deriveSplitKeys(email, password);
+      setSessionEncKey(keys.encKey);
       const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password: keys.authKey });
       if (error) {
         // D5a: accounts created before the split cannot sign in with the old password.
@@ -86,6 +103,7 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
             : error.message,
         );
       }
+      await backupStep(syncAfterSignIn);
       onSignedIn?.();
     } catch (e2) {
       setErr(describe(e2));
@@ -182,8 +200,11 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
       }
       // WAGGLES_SPLITKEY1: the new password is split on the device; Supabase gets authKey only.
       const keys = await deriveSplitKeys(email, password);
+      setSessionEncKey(keys.encKey);
       const { error } = await sb.auth.updateUser({ password: keys.authKey });
       if (error) throw new Error(error.message);
+      // Re-seal the identity backup under the NEW encKey so it stays openable after the change.
+      await backupStep(syncIdentityBackup);
       onDone?.();
     } catch (e2) {
       setErr(describe(e2));

@@ -233,3 +233,24 @@ export async function checkPwned(
     return 'unknown';
   }
 }
+
+// ── session encKey (WAGGLES_SPLITKEY3) ───────────────────────────────────────
+// encKey lives in MEMORY ONLY for this page session. It is set when the password is derived
+// (sign-in, create, reset), used to seal/open the identity backup, and cleared on sign-out.
+// It is never written to storage, so a reload needs the password again (or the device's own
+// identity), which is the intended trade: the server-blind property holds at rest.
+let sessionEncKey: Uint8Array | null = null;
+
+export function setSessionEncKey(key: Uint8Array): void {
+  sessionEncKey?.fill(0);
+  sessionEncKey = new Uint8Array(key);
+}
+
+export function getSessionEncKey(): Uint8Array | null {
+  return sessionEncKey ? new Uint8Array(sessionEncKey) : null;
+}
+
+export function clearSessionEncKey(): void {
+  sessionEncKey?.fill(0);
+  sessionEncKey = null;
+}

@@ -681,6 +681,15 @@ export async function importRecoveryCode(beeId: string, code: string): Promise<v
   await ensurePublished({ beeId, publicKey: pk, privateKey: sk });
 }
 
+/**
+ * WAGGLES_SPLITKEY3: is an identity secret already stored on THIS browser? Reads only; never
+ * mints one (unlike ensureIdentity), so the backup restore can ask without side effects.
+ */
+export async function hasLocalIdentity(beeId: string): Promise<boolean> {
+  const sk = await idbGet(`sk:${beeId}`);
+  return !!sk;
+}
+
 // ── identity verification (safety number) ───────────────────────────────────
 /**
  * A stable, comparable "safety number" derived from EVERY device key of the

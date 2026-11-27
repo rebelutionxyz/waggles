@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react';
 import { DATA_SOURCE } from '@/lib/data/provider';
 import { MY_BEE_ID as MOCK_MY_BEE_ID } from '@/lib/data/mock';
 import { getBrowserClient } from '@/lib/supabase/client';
+import { clearSessionEncKey } from '@/lib/splitKey';
 
 export interface SessionState {
   ready: boolean;
@@ -95,5 +96,7 @@ export async function signInWithEmail(email: string): Promise<{ error: string | 
 
 export async function signOut(): Promise<void> {
   if (DATA_SOURCE !== 'live') return;
+  // WAGGLES_SPLITKEY3: the in-memory split-password encKey does not outlive the session.
+  clearSessionEncKey();
   await getBrowserClient().auth.signOut();
 }
