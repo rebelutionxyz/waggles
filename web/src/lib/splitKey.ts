@@ -22,6 +22,9 @@ import type _sodium from 'libsodium-wrappers-sumo';
 
 export const SPLITKEY_VERSION = 'waggles-v1';
 
+/** Minimum password length (OWNER_RULING_PWRULES_20261127). Forms and the HTML minLength both read this. */
+export const PASSWORD_MIN_LENGTH = 6;
+
 /** FROZEN Argon2id cost (owner D2a). */
 export const SPLITKEY_ARGON2ID = Object.freeze({ m: 65536 /* KiB */, t: 3, p: 1 });
 

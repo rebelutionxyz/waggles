@@ -27,7 +27,7 @@
 
 import { type ReactNode, useState } from 'react';
 import { getBrowserClient } from '@/lib/supabase/client';
-import { checkPwned, deriveSplitKeys, setSessionEncKey } from '@/lib/splitKey';
+import { PASSWORD_MIN_LENGTH, checkPwned, deriveSplitKeys, setSessionEncKey } from '@/lib/splitKey';
 import { syncAfterSignIn, syncIdentityBackup } from '@/lib/keyBackup';
 
 /** Best-effort identity backup step. Never blocks sign-in: a failure only leaves the backup stale. */
@@ -47,6 +47,26 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : 'Something went wrong. Try again.';
 }
 
+/**
+ * Breached-password notice (OWNER_RULING_PWRULES_20261127 2a). A breach is a warning the member
+ * can override, not a block. Shown only for the exact password it was raised on.
+ */
+function BreachWarning({ onChoose, onUse }: { onChoose: () => void; onUse: () => void }) {
+  return (
+    <div className="waggle-auth-notice" role="alert">
+      <p>
+        This password has appeared in a known data breach. Choose another, or use it anyway if you are sure.
+      </p>
+      <button type="button" onClick={onChoose}>
+        Choose another
+      </button>
+      <button type="button" onClick={onUse}>
+        Use it anyway
+      </button>
+    </div>
+  );
+}
+
 export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
   const [mode, setMode] = useState<Mode>('sign-in');
   const [email, setEmail] = useState('');
@@ -54,6 +74,9 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The exact password the member raised the breach warning on, and the one they chose to keep.
+  const [breached, setBreached] = useState<string | null>(null);
+  const [acceptedBreach, setAcceptedBreach] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -72,9 +95,9 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
       }
       if (mode === 'create') {
         // WAGGLES_SPLITKEY1: Supabase only ever receives authKey, never the password.
-        const pwned = await checkPwned(password);
-        if (pwned === 'pwned') {
-          throw new Error('That password has appeared in a known data breach. Choose a different one.');
+        if (acceptedBreach !== password && (await checkPwned(password)) === 'pwned') {
+          setBreached(password);
+          return;
         }
         const keys = await deriveSplitKeys(email, password);
         setSessionEncKey(keys.encKey);
@@ -132,13 +155,25 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
             type="password"
             autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
             required
-            minLength={8}
+            minLength={PASSWORD_MIN_LENGTH}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
       )}
 
+      {breached !== null && breached === password && (
+        <BreachWarning
+          onChoose={() => {
+            setPassword('');
+            setBreached(null);
+          }}
+          onUse={() => {
+            setAcceptedBreach(password);
+            setBreached(null);
+          }}
+        />
+      )}
       {err && <p className="waggle-auth-error">{err}</p>}
       {notice && <p className="waggle-auth-notice">{notice}</p>}
 
@@ -178,6 +213,8 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
   const [again, setAgain] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [breached, setBreached] = useState<string | null>(null);
+  const [acceptedBreach, setAcceptedBreach] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -194,9 +231,9 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
       const { data } = await sb.auth.getSession();
       const email = data.session?.user.email;
       if (!email) throw new Error('This reset link has expired. Request a new one.');
-      const pwned = await checkPwned(password);
-      if (pwned === 'pwned') {
-        throw new Error('That password has appeared in a known data breach. Choose a different one.');
+      if (acceptedBreach !== password && (await checkPwned(password)) === 'pwned') {
+        setBreached(password);
+        return;
       }
       // WAGGLES_SPLITKEY1: the new password is split on the device; Supabase gets authKey only.
       const keys = await deriveSplitKeys(email, password);
@@ -221,7 +258,7 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
           type="password"
           autoComplete="new-password"
           required
-          minLength={8}
+          minLength={PASSWORD_MIN_LENGTH}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
@@ -232,11 +269,24 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
           type="password"
           autoComplete="new-password"
           required
-          minLength={8}
+          minLength={PASSWORD_MIN_LENGTH}
           value={again}
           onChange={(e) => setAgain(e.target.value)}
         />
       </label>
+      {breached !== null && breached === password && (
+        <BreachWarning
+          onChoose={() => {
+            setPassword('');
+            setAgain('');
+            setBreached(null);
+          }}
+          onUse={() => {
+            setAcceptedBreach(password);
+            setBreached(null);
+          }}
+        />
+      )}
       {err && <p className="waggle-auth-error">{err}</p>}
       <button type="submit" disabled={busy}>
         {busy ? 'Saving…' : 'Set password'}
