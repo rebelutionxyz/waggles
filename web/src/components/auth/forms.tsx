@@ -27,6 +27,7 @@
 
 import { type ReactNode, useState } from 'react';
 import { getBrowserClient } from '@/lib/supabase/client';
+import { checkPwned, deriveSplitKeys } from '@/lib/splitKey';
 
 type Mode = 'sign-in' | 'create' | 'forgot';
 
@@ -58,7 +59,13 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
         return;
       }
       if (mode === 'create') {
-        const { error } = await sb.auth.signUp({ email: email.trim(), password });
+        // WAGGLES_SPLITKEY1: Supabase only ever receives authKey, never the password.
+        const pwned = await checkPwned(password);
+        if (pwned === 'pwned') {
+          throw new Error('That password has appeared in a known data breach. Choose a different one.');
+        }
+        const keys = await deriveSplitKeys(email, password);
+        const { error } = await sb.auth.signUp({ email: email.trim(), password: keys.authKey });
         if (error) throw new Error(error.message);
         // Whether a session exists now depends on the project's email-confirm
         // setting, so say what is true rather than guessing.
@@ -67,8 +74,18 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
         else setNotice('Account created. Confirm your email, then sign in.');
         return;
       }
-      const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) throw new Error(error.message);
+      // WAGGLES_SPLITKEY1: derive on the device and send only authKey.
+      const keys = await deriveSplitKeys(email, password);
+      const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password: keys.authKey });
+      if (error) {
+        // D5a: accounts created before the split cannot sign in with the old password.
+        const invalid = /invalid login/i.test(error.message);
+        throw new Error(
+          invalid
+            ? 'Wrong email or password. If you signed up before this update, use Forgot password once to set a new one.'
+            : error.message,
+        );
+      }
       onSignedIn?.();
     } catch (e2) {
       setErr(describe(e2));
@@ -155,7 +172,17 @@ export function NewPasswordForm({ onDone }: { onDone?: () => void }) {
     try {
       // The recovery link gives supabase-js a session before this mounts, so
       // updateUser is authenticated as the account being recovered.
-      const { error } = await getBrowserClient().auth.updateUser({ password });
+      const sb = getBrowserClient();
+      const { data } = await sb.auth.getSession();
+      const email = data.session?.user.email;
+      if (!email) throw new Error('This reset link has expired. Request a new one.');
+      const pwned = await checkPwned(password);
+      if (pwned === 'pwned') {
+        throw new Error('That password has appeared in a known data breach. Choose a different one.');
+      }
+      // WAGGLES_SPLITKEY1: the new password is split on the device; Supabase gets authKey only.
+      const keys = await deriveSplitKeys(email, password);
+      const { error } = await sb.auth.updateUser({ password: keys.authKey });
       if (error) throw new Error(error.message);
       onDone?.();
     } catch (e2) {
