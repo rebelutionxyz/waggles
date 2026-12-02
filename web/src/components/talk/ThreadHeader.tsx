@@ -83,6 +83,10 @@ export function ThreadHeader({ conversation, myBeeId, messages, onJumpTo, onConv
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not start the call.'));
   };
 
+  // TALK_UI_FIX2 (mirrored): an icon that opens a panel shows the astra-filled active state while that
+  // panel is open. The bell is a mute toggle (it opens nothing), so it is filled while the thread is muted.
+  const iconClass = (on: boolean) => (on ? `${styles.iconBtn} ${styles.iconBtnActive}` : styles.iconBtn);
+
   return (
     <div className={styles.head}>
       <div className={styles.row}>
@@ -108,7 +112,8 @@ export function ThreadHeader({ conversation, myBeeId, messages, onJumpTo, onConv
           </button>
           <button
             type="button"
-            className={styles.iconBtn}
+            className={iconClass(conversation.muted)}
+            aria-pressed={conversation.muted}
             title={conversation.muted ? 'Unmute' : 'Mute'}
             disabled={busy}
             onClick={() => void run(() => data.setMuted(conversation.id, !conversation.muted))}
@@ -117,7 +122,8 @@ export function ThreadHeader({ conversation, myBeeId, messages, onJumpTo, onConv
           </button>
           <button
             type="button"
-            className={styles.iconBtn}
+            className={iconClass(panel === 'pins')}
+            aria-pressed={panel === 'pins'}
             title="Pinned messages"
             onClick={() => setPanel(panel === 'pins' ? 'none' : 'pins')}
           >
@@ -126,7 +132,8 @@ export function ThreadHeader({ conversation, myBeeId, messages, onJumpTo, onConv
           {conversation.kind === 'group' && (
             <button
               type="button"
-              className={styles.iconBtn}
+              className={iconClass(panel === 'manage')}
+              aria-pressed={panel === 'manage'}
               title="Manage group"
               onClick={() => setPanel(panel === 'manage' ? 'none' : 'manage')}
             >
@@ -136,7 +143,8 @@ export function ThreadHeader({ conversation, myBeeId, messages, onJumpTo, onConv
           {conversation.kind === 'direct' && other && (
             <button
               type="button"
-              className={styles.iconBtn}
+              className={iconClass(panel === 'safety')}
+              aria-pressed={panel === 'safety'}
               title="Safety"
               onClick={() => setPanel(panel === 'safety' ? 'none' : 'safety')}
             >

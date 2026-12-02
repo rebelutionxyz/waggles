@@ -37,6 +37,13 @@
 .iconBtn:hover {
   background: var(--paper-100);
 }
+/* TALK_UI_FIX2 (mirrored): the open / pressed icon is FILLED with the astra colour, square, icon dark for
+   contrast. Same treatment as the shared tab's active fill. */
+.iconBtn.iconBtnActive,
+.iconBtn.iconBtnActive:hover {
+  background: var(--astra-accent, var(--accent, #ff7a2e));
+  color: var(--bg, #000);
+}
 
 .disappearRow {
   display: flex;

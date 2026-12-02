@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTalkData } from '@/lib/data/provider';
 import { conversationTitle, talkTimeLabel, type TalkConversation, type TalkMessage } from '@/lib/contract';
 import { MessageBubble } from './MessageBubble';
@@ -25,9 +25,9 @@ interface ThreadPaneProps {
 /**
  * Right pane. No conversation selected -> the picker prompt. A conversation
  * with no messages yet -> the SHELL v1.5 HOME state (centered greeting +
- * composer). Any conversation with messages -> the thread, composer docked
- * to the bottom. Sending the first message flips a thread from the HOME
- * state to the docked state - the "docks to bottom on first send" behavior.
+ * composer). Any conversation with messages -> the thread: header, then the
+ * docked composer, then the message list newest-first (TALK_COMPOSER_TOP1).
+ * Sending the first message flips a thread from the HOME state to the docked state.
  */
 export function ThreadPane({ conversation, myBeeId, onConversationChanged, onBack }: ThreadPaneProps) {
   const data = useTalkData();
@@ -67,6 +67,50 @@ export function ThreadPane({ conversation, myBeeId, onConversationChanged, onBac
     };
   }, [conversation, myBeeId, data]);
 
+  // TALK_COMPOSER_TOP1 (mirrored): thread order is header, composer, then the message list with the
+  // NEWEST message first, directly under the composer. The list is the only scroll container; its scroll
+  // anchor is the top (scrollTop 0 = newest). Open and own-send pin to the top. An incoming message only
+  // shifts the view while the reader is near the top; otherwise the reader's place is held (scrollTop
+  // compensated by the height the new bubble added above it) and a "new messages" button jumps back up.
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const atTopRef = useRef(true);
+  const forceTopRef = useRef(false);
+  const seenCountRef = useRef(0);
+  const prevHeightRef = useRef(0);
+  const [unseenCount, setUnseenCount] = useState(0);
+  const threadId = conversation?.id ?? null;
+  useLayoutEffect(() => {
+    atTopRef.current = true;
+    forceTopRef.current = true;
+    seenCountRef.current = 0;
+    setUnseenCount(0);
+  }, [threadId]);
+  useLayoutEffect(() => {
+    const el = messagesRef.current;
+    if (!el) return;
+    const count = messages?.length ?? 0;
+    const added = Math.max(0, count - seenCountRef.current);
+    seenCountRef.current = count;
+    // Height the list gained since the last commit. New messages land above the reader's place
+    // (newest first), so that height is what the reader's scroll position has to absorb.
+    const grew = el.scrollHeight - prevHeightRef.current;
+    prevHeightRef.current = el.scrollHeight;
+    if (forceTopRef.current || atTopRef.current) {
+      el.scrollTop = 0;
+      forceTopRef.current = false;
+      setUnseenCount(0);
+    } else if (added > 0) {
+      el.scrollTop += grew;
+      setUnseenCount((n) => n + added);
+    }
+  }, [messages, threadId]);
+  const jumpToTop = () => {
+    const el = messagesRef.current;
+    if (el) el.scrollTop = 0;
+    atTopRef.current = true;
+    setUnseenCount(0);
+  };
+
   if (!conversation) {
     return (
       <div className={styles.pane}>
@@ -100,7 +144,6 @@ export function ThreadPane({ conversation, myBeeId, onConversationChanged, onBac
           onJumpTo={jumpTo}
           onConversationChanged={onConversationChanged}
         />
-        <div className={styles.messages} />
         <Composer
           conversationId={conversation.id}
           conversation={conversation}
@@ -109,6 +152,7 @@ export function ThreadPane({ conversation, myBeeId, onConversationChanged, onBac
             if (result.ok && result.message) setMessages((prev) => [...(prev ?? []), result.message!]);
           }}
         />
+        <div className={styles.messages} />
       </div>
     );
   }
@@ -147,26 +191,46 @@ export function ThreadPane({ conversation, myBeeId, onConversationChanged, onBac
         onJumpTo={jumpTo}
         onConversationChanged={onConversationChanged}
       />
-      <div className={styles.messages}>
-        {messages.map((message) => (
-          <MessageBubble
-            key={message.id}
-            message={message}
-            conversation={conversation}
-            myBeeId={myBeeId}
-            pinned={pinnedIds.has(message.id)}
-            onChanged={reload}
-          />
-        ))}
-      </div>
       <Composer
         conversationId={conversation.id}
         conversation={conversation}
         variant="docked"
         onSent={(result) => {
-          if (result.ok && result.message) setMessages((prev) => [...(prev ?? []), result.message!]);
+          if (result.ok && result.message) {
+            forceTopRef.current = true;
+            setMessages((prev) => [...(prev ?? []), result.message!]);
+          }
         }}
       />
+      <div className={styles.messagesWrap}>
+        <div
+          ref={messagesRef}
+          className={styles.messages}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const near = el.scrollTop < 80;
+            atTopRef.current = near;
+            if (near) setUnseenCount(0);
+          }}
+        >
+          {/* Newest first: the thread is ascending, so reverse it for display. */}
+          {[...messages].reverse().map((message) => (
+            <MessageBubble
+              key={message.id}
+              message={message}
+              conversation={conversation}
+              myBeeId={myBeeId}
+              pinned={pinnedIds.has(message.id)}
+              onChanged={reload}
+            />
+          ))}
+        </div>
+        {unseenCount > 0 && (
+          <button type="button" className={styles.jumpBtn} onClick={jumpToTop}>
+            ↑ {unseenCount === 1 ? '1 new message' : `${unseenCount} new messages`}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

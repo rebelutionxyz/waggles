@@ -34,11 +34,40 @@
   font-weight: var(--w-semibold);
 }
 
+/* TALK_COMPOSER_TOP1 (mirrored): ThreadPane compensates scrollTop itself when newer messages land above
+   the reader, so the browser's scroll anchoring must stay off or the two adjustments stack. */
 .messages {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: var(--space-4) clamp(16px, 3vw, 32px);
+}
+
+/* The message list plus its "new messages" jump button, which floats over the TOP edge of the list
+   (newest-first, directly under the docked composer) so it never pushes the composer. */
+.messagesWrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.jumpBtn {
+  position: absolute;
+  left: 50%;
+  top: var(--space-3);
+  transform: translateX(-50%);
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  border: var(--bw-hair) solid var(--border-rule);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  color: var(--text-body);
+  font: inherit;
+  font-size: var(--size-body-s);
+  font-weight: var(--w-semibold);
+  cursor: pointer;
 }
 
 /* Empty-thread HOME state (SHELL v1.5): centered greeting + composer. Docks
