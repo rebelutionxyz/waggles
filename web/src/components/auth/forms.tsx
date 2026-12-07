@@ -29,6 +29,14 @@ import { type ReactNode, useState } from 'react';
 import { getBrowserClient } from '@/lib/supabase/client';
 import { PASSWORD_MIN_LENGTH, checkPwned, deriveSplitKeys, setSessionEncKey } from '@/lib/splitKey';
 import { syncAfterSignIn, syncIdentityBackup } from '@/lib/keyBackup';
+import {
+  type HandleClient,
+  HANDLE_TAKEN_MESSAGE,
+  handleFormatError,
+  isHandleTaken,
+  normalizeHandle,
+  saveHandle,
+} from '@/lib/handle';
 
 /** Best-effort identity backup step. Never blocks sign-in: a failure only leaves the backup stale. */
 async function backupStep(run: (uid: string) => Promise<unknown>): Promise<void> {
@@ -44,7 +52,42 @@ async function backupStep(run: (uid: string) => Promise<unknown>): Promise<void>
 type Mode = 'sign-in' | 'create' | 'forgot';
 
 function describe(e: unknown): string {
-  return e instanceof Error ? e.message : 'Something went wrong. Try again.';
+  if (!(e instanceof Error)) return 'Something went wrong. Try again.';
+  // Server-side weak/leaked-password rejections, in plain words.
+  if (/pwned|leaked|breach/i.test(e.message)) {
+    return 'That password has appeared in a known data breach. Choose another.';
+  }
+  if (/weak|easy to guess|should contain/i.test(e.message)) {
+    return 'That password is too easy to guess. Choose a longer or less common one.';
+  }
+  return e.message;
+}
+
+/** Live password checklist for the create-account form. */
+function PasswordChecklist({ password, breached }: { password: string; breached: boolean }) {
+  const long = password.length >= PASSWORD_MIN_LENGTH;
+  return (
+    <ul className="waggle-auth-checklist" aria-label="Password checklist">
+      <li>
+        {long ? '✓' : '○'} At least {PASSWORD_MIN_LENGTH} characters
+      </li>
+      <li>{breached ? '✗ Found in a known data breach' : '○ Not in a known data breach (checked when you create the account)'}</li>
+    </ul>
+  );
+}
+
+/** After a session exists, write a handle chosen at sign-up that could not be written earlier. */
+async function applyPendingHandle(): Promise<void> {
+  try {
+    const sb = getBrowserClient();
+    const { data } = await sb.auth.getUser();
+    const pending = data.user?.user_metadata?.handle;
+    if (data.user && typeof pending === 'string' && !handleFormatError(pending)) {
+      await saveHandle(sb as unknown as HandleClient, data.user.id, pending);
+    }
+  } catch {
+    /* the account works with its default username; the member can change it later */
+  }
 }
 
 /**
@@ -71,6 +114,7 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
   const [mode, setMode] = useState<Mode>('sign-in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [handle, setHandle] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -94,6 +138,10 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
         return;
       }
       if (mode === 'create') {
+        const chosen = normalizeHandle(handle);
+        const bad = handleFormatError(chosen);
+        if (bad) throw new Error(bad);
+        if (await isHandleTaken(sb as unknown as HandleClient, chosen)) throw new Error(HANDLE_TAKEN_MESSAGE);
         // WAGGLES_SPLITKEY1: Supabase only ever receives authKey, never the password.
         if (acceptedBreach !== password && (await checkPwned(password)) === 'pwned') {
           setBreached(password);
@@ -101,12 +149,19 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
         }
         const keys = await deriveSplitKeys(email, password);
         setSessionEncKey(keys.encKey);
-        const { error } = await sb.auth.signUp({ email: email.trim(), password: keys.authKey });
+        // The chosen handle rides in user_metadata so it can still be applied if email
+        // confirmation delays the first session.
+        const { error } = await sb.auth.signUp({
+          email: email.trim(),
+          password: keys.authKey,
+          options: { data: { handle: chosen } },
+        });
         if (error) throw new Error(error.message);
         // Whether a session exists now depends on the project's email-confirm
         // setting, so say what is true rather than guessing.
         const { data } = await sb.auth.getSession();
         if (data.session) {
+          await applyPendingHandle();
           await backupStep(syncAfterSignIn);
           onSignedIn?.();
         }
@@ -126,6 +181,7 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
             : error.message,
         );
       }
+      await applyPendingHandle();
       await backupStep(syncAfterSignIn);
       onSignedIn?.();
     } catch (e2) {
@@ -137,6 +193,21 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
 
   return (
     <form onSubmit={submit} className="waggle-auth">
+      {mode === 'create' && (
+        <label>
+          <span>Username</span>
+          <input
+            type="text"
+            autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            required
+            maxLength={31}
+            value={handle}
+            onChange={(e) => setHandle(e.target.value)}
+          />
+        </label>
+      )}
       <label>
         <span>Email</span>
         <input
@@ -162,6 +233,7 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
         </label>
       )}
 
+      {mode === 'create' && <PasswordChecklist password={password} breached={breached !== null && breached === password} />}
       {breached !== null && breached === password && (
         <BreachWarning
           onChoose={() => {
